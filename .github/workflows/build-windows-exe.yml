@@ -1,0 +1,58 @@
+name: Build ExpieTask Windows (.exe)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install web dependencies
+        shell: pwsh
+        run: |
+          if (Test-Path package-lock.json) {
+            npm ci --legacy-peer-deps
+          } else {
+            npm install --legacy-peer-deps --no-audit --no-fund
+          }
+
+      - name: Build Tauri v2 Windows app (.exe & installer)
+        run: npm exec --yes @tauri-apps/cli@2 build
+
+      - name: Upload standalone executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: ExpieTask-Windows-Portable
+          path: src-tauri/target/release/expietask.exe
+          if-no-files-found: error
+
+      - name: Upload Windows installers (NSIS & MSI)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ExpieTask-Windows-Installers
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: warn

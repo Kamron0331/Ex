@@ -1,0 +1,6 @@
+{
+  "name": "ExpieTask",
+  "description": "Compact auto clicker, unrestricted key spammer, and AHK runner.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
