@@ -202,6 +202,9 @@ export function resolveThemeTokens(config: SpammerConfig): ResolvedThemeTokens {
   const dividerAuto = isLight ? '#181614' : '#ffffff';
   const blockBgAuto = isLight ? surfaceBase : mixHex(surfaceBase, '#0d1015', 0.18);
   const sidebarBg = isLight ? mixHex(shellBg, '#e6e8ec', 0.35) : mixHex(shellBg, '#0a0c10', 0.42);
+  const shellOpacity = typeof cs.shellOpacity === 'number' ? Math.max(0, Math.min(1, cs.shellOpacity)) : 1;
+  const sidebarOpacity = typeof cs.sidebarOpacity === 'number' ? Math.max(0, Math.min(1, cs.sidebarOpacity)) : 1;
+  const uiOpacity = typeof cs.uiOpacity === 'number' ? Math.max(0.2, Math.min(1, cs.uiOpacity)) : 1;
 
   const effectiveColors: Record<StyleColorKey, string> = {
     titleText: normalizeHex(ov.titleText || textBase, textBase),
@@ -270,32 +273,168 @@ export function resolveThemeTokens(config: SpammerConfig): ResolvedThemeTokens {
   const resolvedBorderColor = hexToRgba(effectiveColors.shellBorder, effectiveAlpha.shellBorder);
   const borderWidth = cs.borderStyle === 'none' ? 0 : cs.borderWidthPx;
   const shadowColor = effectiveColors.shellBorder;
+  const shadowOp = typeof cs.shadowOpacity === 'number' ? cs.shadowOpacity : 0.72;
 
   let shellShadow = 'none';
   if (cs.shadowStyle === 'soft') {
     shellShadow = isLight
-      ? '0 22px 54px -20px rgba(24, 20, 16, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.6)'
-      : '0 28px 68px -18px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.1)';
+      ? `0 22px 54px -20px rgba(24, 20, 16, ${(0.34 * shadowOp).toFixed(2)}), inset 0 1px 0 rgba(255, 255, 255, 0.65)`
+      : `0 28px 68px -18px rgba(0, 0, 0, ${shadowOp.toFixed(2)}), inset 0 1px 0 rgba(255, 255, 255, 0.1)`;
   } else if (cs.shadowStyle === 'deep') {
-    shellShadow = `0 34px 90px -14px rgba(0, 0, 0, 0.85), 0 0 36px -14px ${hexToRgba(effectiveColors.glowColor, Math.min(0.45, cs.glowStrength + 0.12))}`;
+    shellShadow = `0 38px 98px -12px rgba(0, 0, 0, ${Math.min(0.95, shadowOp + 0.15).toFixed(2)}), 0 0 42px -14px ${hexToRgba(effectiveColors.glowColor, Math.min(0.55, cs.glowStrength + 0.14))}`;
   } else if (cs.shadowStyle === 'hard') {
-    shellShadow = `7px 7px 0 ${hexToRgba(mixHex(shadowColor, '#000000', 0.18), 0.92)}`;
+    shellShadow = `8px 8px 0 ${hexToRgba(mixHex(shadowColor, '#000000', 0.18), Math.max(0.25, shadowOp))}`;
+  } else if (cs.shadowStyle === 'glow') {
+    shellShadow = `0 0 0 1px ${hexToRgba(effectiveColors.glowColor, 0.25)}, 0 0 ${Math.round(32 + shadowOp * 44)}px -4px ${hexToRgba(effectiveColors.glowColor, Math.min(0.75, shadowOp * 0.65))}`;
+  } else if (cs.shadowStyle === 'inset') {
+    shellShadow = `inset 0 2px 24px rgba(0, 0, 0, ${(0.55 * shadowOp).toFixed(2)}), 0 18px 40px -20px rgba(0, 0, 0, ${(0.5 * shadowOp).toFixed(2)})`;
   }
 
-  const padPx = layout.density === 'compact' ? 12 : layout.density === 'roomy' ? 20 : 16;
+  const basePadPx = layout.density === 'compact' ? 12 : layout.density === 'roomy' ? 22 : 16;
+  const padPx = typeof cs.paddingPx === 'number' ? cs.paddingPx : basePadPx;
   const monoFontEntry =
     FONT_OPTIONS.find((f) => f.id === cs.monoFontId) ||
     FONT_OPTIONS.find((f) => f.id === 'jetbrains') ||
     FONT_OPTIONS[0];
+  const displayFontEntry =
+    cs.displayFontId && cs.displayFontId !== 'same'
+      ? FONT_OPTIONS.find((f) => f.id === cs.displayFontId) || null
+      : null;
   const appFont = resolveActiveFont(config).cssFamily;
+  const displayFont = displayFontEntry ? displayFontEntry.cssFamily : appFont;
 
   const hoverBoost = isLight ? 'rgba(24,22,20,0.08)' : 'rgba(255,255,255,0.11)';
 
+  const motionMs =
+    cs.motionSpeed === 'instant'
+      ? '0ms'
+      : cs.motionSpeed === 'snappy'
+        ? '90ms'
+        : cs.motionSpeed === 'relaxed'
+          ? '320ms'
+          : '160ms';
+
+  const sat = typeof cs.shellSaturation === 'number' ? cs.shellSaturation : 1;
+  const con = typeof cs.shellContrast === 'number' ? cs.shellContrast : 1;
+  const bri = typeof cs.shellBrightness === 'number' ? cs.shellBrightness : 1;
+  const hue = typeof cs.shellHueRotate === 'number' ? cs.shellHueRotate : 0;
+  const hasFilter = sat !== 1 || con !== 1 || bri !== 1 || hue !== 0;
+  const shellFilter = hasFilter
+    ? `saturate(${sat}) contrast(${con}) brightness(${bri}) hue-rotate(${hue}deg)`
+    : 'none';
+
+  const btnRadius =
+    typeof cs.buttonRadiusPx === 'number'
+      ? `${cs.buttonRadiusPx}px`
+      : layout.boxStyle === 'pill'
+        ? '9999px'
+        : layout.boxStyle === 'crisp'
+          ? `${Math.min(6, cs.innerRadiusPx)}px`
+          : `${cs.innerRadiusPx}px`;
+  const inputRadius =
+    typeof cs.inputRadiusPx === 'number'
+      ? `${cs.inputRadiusPx}px`
+      : layout.boxStyle === 'pill'
+        ? '9999px'
+        : layout.boxStyle === 'crisp'
+          ? `${Math.min(6, cs.innerRadiusPx)}px`
+          : `${cs.innerRadiusPx}px`;
+
+  const secHex = normalizeHex(cs.bgSecondaryColor || mixHex(effectiveColors.shellBg, effectiveColors.accentBtnBg, 0.25), '#1f2937');
+  const angle = typeof cs.bgGradientAngle === 'number' ? cs.bgGradientAngle : 135;
+  let bgGradient = 'none';
+  if (cs.bgGradientMode === 'linear') {
+    bgGradient = `linear-gradient(${angle}deg, ${effectiveColors.shellBg} 0%, ${secHex} 100%)`;
+  } else if (cs.bgGradientMode === 'radial') {
+    bgGradient = `radial-gradient(ellipse 90% 80% at 50% 0%, ${secHex} 0%, ${effectiveColors.shellBg} 78%)`;
+  } else if (cs.bgGradientMode === 'aurora') {
+    bgGradient = `radial-gradient(circle at 15% 15%, ${hexToRgba(effectiveColors.accentBtnBg, 0.28)} 0%, transparent 45%), radial-gradient(circle at 85% 20%, ${hexToRgba(secHex, 0.55)} 0%, transparent 50%), radial-gradient(circle at 60% 90%, ${hexToRgba(effectiveColors.glowColor, 0.22)} 0%, transparent 48%), ${effectiveColors.shellBg}`;
+  } else if (cs.bgGradientMode === 'split') {
+    bgGradient = `linear-gradient(${angle}deg, ${effectiveColors.shellBg} 0%, ${effectiveColors.shellBg} 49.5%, ${secHex} 50.5%, ${secHex} 100%)`;
+  }
+
+  const pSize = typeof cs.bgPatternSize === 'number' ? cs.bgPatternSize : 22;
+  const pOp = typeof cs.bgPatternOpacity === 'number' ? cs.bgPatternOpacity : 0.14;
+  const pInk = isLight ? `rgba(15, 20, 28, ${pOp})` : `rgba(255, 255, 255, ${pOp})`;
+  const pInkSoft = isLight ? `rgba(15, 20, 28, ${(pOp * 0.45).toFixed(3)})` : `rgba(255, 255, 255, ${(pOp * 0.45).toFixed(3)})`;
+  let patternBg = 'none';
+  let patternSizeCss = `${pSize}px ${pSize}px`;
+  switch (cs.bgPattern) {
+    case 'dots':
+      patternBg = `radial-gradient(${pInk} 1.15px, transparent 1.15px)`;
+      break;
+    case 'radial-dots':
+      patternBg = `radial-gradient(${pInk} 2px, transparent 2px), radial-gradient(${pInkSoft} 1px, transparent 1px)`;
+      patternSizeCss = `${pSize}px ${pSize}px, ${Math.round(pSize / 2)}px ${Math.round(pSize / 2)}px`;
+      break;
+    case 'grid':
+      patternBg = `linear-gradient(to right, ${pInk} 1px, transparent 1px), linear-gradient(to bottom, ${pInk} 1px, transparent 1px)`;
+      break;
+    case 'graph':
+      patternBg = `linear-gradient(to right, ${pInk} 1px, transparent 1px), linear-gradient(to bottom, ${pInk} 1px, transparent 1px), linear-gradient(to right, ${pInkSoft} 1px, transparent 1px), linear-gradient(to bottom, ${pInkSoft} 1px, transparent 1px)`;
+      patternSizeCss = `${pSize * 4}px ${pSize * 4}px, ${pSize * 4}px ${pSize * 4}px, ${pSize}px ${pSize}px, ${pSize}px ${pSize}px`;
+      break;
+    case 'stripes':
+      patternBg = `repeating-linear-gradient(-45deg, ${pInk}, ${pInk} 1px, transparent 1px, transparent ${Math.max(6, Math.round(pSize / 2))}px)`;
+      patternSizeCss = 'auto';
+      break;
+    case 'scanlines':
+      patternBg = `repeating-linear-gradient(to bottom, ${pInk} 0px, ${pInk} 1px, transparent 1px, transparent ${Math.max(3, Math.round(pSize / 5))}px)`;
+      patternSizeCss = 'auto';
+      break;
+    case 'crosshatch':
+      patternBg = `repeating-linear-gradient(45deg, ${pInkSoft} 0px, ${pInkSoft} 1px, transparent 1px, transparent ${Math.max(8, Math.round(pSize / 2))}px), repeating-linear-gradient(-45deg, ${pInkSoft} 0px, ${pInkSoft} 1px, transparent 1px, transparent ${Math.max(8, Math.round(pSize / 2))}px)`;
+      patternSizeCss = 'auto';
+      break;
+    case 'hex':
+      patternBg = `radial-gradient(circle farthest-side at 0% 50%, transparent 23%, ${pInkSoft} 24%, ${pInkSoft} 27%, transparent 28%), radial-gradient(circle farthest-side at 100% 50%, transparent 23%, ${pInkSoft} 24%, ${pInkSoft} 27%, transparent 28%)`;
+      patternSizeCss = `${pSize}px ${Math.round(pSize * 1.4)}px`;
+      break;
+    default:
+      patternBg = 'none';
+  }
+
+  let glowBg = 'none';
+  if (cs.glowStrength > 0) {
+    if (cs.glowStyle === 'corners') {
+      glowBg = `radial-gradient(circle at 0% 0%, var(--ex-glow-color) 0%, transparent 45%), radial-gradient(circle at 100% 100%, var(--ex-glow-color) 0%, transparent 45%)`;
+    } else if (cs.glowStyle === 'bottom') {
+      glowBg = `radial-gradient(ellipse 85% 60% at 50% 100%, var(--ex-glow-color) 0%, transparent 72%)`;
+    } else if (cs.glowStyle === 'halo') {
+      glowBg = `radial-gradient(circle at 50% 50%, var(--ex-glow-color) 0%, transparent 65%)`;
+    } else {
+      glowBg = `radial-gradient(ellipse 80% 55% at 50% 0%, var(--ex-glow-color) 0%, transparent 72%)`;
+    }
+  }
+
   const cssVars = {
     '--app-font': appFont,
+    '--display-font': displayFont,
     '--mono-font': monoFontEntry.cssFamily,
     '--ex-bg': effectiveColors.shellBg,
-    '--ex-sidebar-bg': sidebarBg,
+    '--ex-shell-bg': hexToRgba(effectiveColors.shellBg, shellOpacity),
+    '--ex-shell-opacity': String(shellOpacity),
+    '--ex-ui-opacity': String(uiOpacity),
+    '--ex-bg-gradient': bgGradient,
+    '--ex-pattern': patternBg,
+    '--ex-pattern-size': patternSizeCss,
+    '--ex-glow-bg': glowBg,
+    '--ex-vignette': String(cs.vignetteStrength ?? 0),
+    '--ex-filter': shellFilter,
+    '--ex-motion': motionMs,
+    '--ex-btn-radius': btnRadius,
+    '--ex-input-radius': inputRadius,
+    '--ex-btn-weight': cs.buttonWeight || '600',
+    '--ex-heading-weight': cs.headingWeight || '600',
+    '--ex-display-transform': cs.displayTransform || 'none',
+    '--ex-line-height': String(cs.lineHeight ?? 1.45),
+    '--ex-gap-scale': String(cs.gapScale ?? 1),
+    '--ex-sidebar-w': `${cs.sidebarWidthPx ?? 232}px`,
+    '--ex-sidebar-bg': hexToRgba(sidebarBg, sidebarOpacity),
+    '--ex-header-bg':
+      sidebarOpacity < 0.99
+        ? hexToRgba(sidebarBg, Math.max(0, sidebarOpacity * 0.72))
+        : 'transparent',
     '--ex-surface': surfaceBase,
     '--ex-accent': effectiveColors.accentBtnBg,
     '--ex-accent-ink': effectiveColors.accentBtnText,

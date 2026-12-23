@@ -6,17 +6,20 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Code2,
   ImagePlus,
+  Layers,
   LayoutGrid,
   Palette,
   Play,
   RotateCcw,
-  Shuffle,
+  Search,
   Sparkles,
   Type,
   Upload,
+  Wand2,
 } from 'lucide-react';
-import {ChangeEvent, useRef, useState} from 'react';
+import {ChangeEvent, memo, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   BgFit,
   BgPosition,
@@ -45,14 +48,54 @@ import {
   hexToRgba,
   resolveThemeTokens,
 } from '../utils/colorMath';
+import {
+  deleteMediaAsset,
+  formatBytesCompact,
+  sanitizeHttpUrl,
+  saveUploadedMedia,
+  useMediaAssetUrl,
+} from '../utils/mediaStore';
+import {PerfBudget} from '../utils/usePerfBudget';
+import {AtmosphereLayer} from './AtmosphereLayer';
 import {KeyCaptureControl} from './KeyCaptureControl';
 import {RgbColorWheel} from './RgbColorWheel';
+import {
+  EffectsStudioPage,
+  ExportStudioPage,
+  ExtraBlockGeometryControls,
+  ExtraLayoutChromeControls,
+  ExtraTextControls,
+} from './StudioExtraPages';
+import {StudioSearchBar} from './StudioSearchBar';
 
-export type StudioPageId = 'themes' | 'colors' | 'blocks' | 'text' | 'layout';
+const TRANSPARENCY_PRESETS: {
+  id: 'solid' | 'frosted' | 'clear' | 'ghost';
+  label: string;
+  shellOpacity: number;
+  sidebarOpacity: number;
+  blockOpacity: number;
+  blockBlurPx: number;
+  uiOpacity: number;
+}[] = [
+  {id: 'solid', label: 'Solid', shellOpacity: 1, sidebarOpacity: 1, blockOpacity: 0.96, blockBlurPx: 0, uiOpacity: 1},
+  {id: 'frosted', label: 'Frosted', shellOpacity: 0.62, sidebarOpacity: 0.56, blockOpacity: 0.54, blockBlurPx: 14, uiOpacity: 1},
+  {id: 'clear', label: 'Clear', shellOpacity: 0.28, sidebarOpacity: 0.22, blockOpacity: 0.28, blockBlurPx: 6, uiOpacity: 1},
+  {id: 'ghost', label: 'Ghost', shellOpacity: 0.08, sidebarOpacity: 0.08, blockOpacity: 0.16, blockBlurPx: 0, uiOpacity: 0.86},
+];
+
+export type StudioPageId =
+  | 'themes'
+  | 'colors'
+  | 'effects'
+  | 'blocks'
+  | 'text'
+  | 'layout'
+  | 'export';
 
 interface CustomizeStudioProps {
   config: SpammerConfig;
   profileName: string;
+  budget: PerfBudget;
   initialPage?: StudioPageId;
   onPatch: (patch: Partial<SpammerConfig>) => void;
   onPatchLayout: (patch: Partial<UiLayoutConfig>) => void;
@@ -65,30 +108,49 @@ interface CustomizeStudioProps {
 const STUDIO_PAGES: {id: StudioPageId; label: string; icon: typeof Sparkles}[] = [
   {id: 'themes', label: 'Themes', icon: Sparkles},
   {id: 'colors', label: 'Colors', icon: Palette},
+  {id: 'effects', label: 'Effects', icon: Wand2},
   {id: 'blocks', label: 'Blocks', icon: Box},
   {id: 'text', label: 'Text', icon: Type},
   {id: 'layout', label: 'Layout', icon: LayoutGrid},
+  {id: 'export', label: 'Export', icon: Code2},
 ];
 
 const CATEGORY_TABS: {id: 'all' | LookCategory; label: string}[] = [
   {id: 'all', label: 'All'},
   {id: 'dark', label: 'Dark'},
   {id: 'light', label: 'Light'},
+  {id: 'pride', label: 'Pride'},
+  {id: 'cyber', label: 'Cyber'},
+  {id: 'nature', label: 'Nature'},
+  {id: 'retro', label: 'Retro'},
   {id: 'fun', label: 'Fun'},
+  {id: 'minimal', label: 'Minimal'},
   {id: 'clear', label: 'Clear'},
 ];
 
-const BOX_STYLE_OPTIONS: {id: BoxStyle; label: string; sampleRadius: string; sampleBorder: string}[] = [
+const BOX_STYLE_OPTIONS: {
+  id: BoxStyle;
+  label: string;
+  sampleRadius: string;
+  sampleBorder: string;
+  sampleClip?: string;
+  sampleShadow?: string;
+}[] = [
   {id: 'soft', label: 'Soft', sampleRadius: '6px', sampleBorder: '1px solid currentColor'},
   {id: 'pill', label: 'Round', sampleRadius: '9999px', sampleBorder: '1px solid currentColor'},
   {id: 'crisp', label: 'Sharp', sampleRadius: '2px', sampleBorder: '1px solid currentColor'},
-  {id: 'tactile', label: 'Bold', sampleRadius: '5px', sampleBorder: '2px solid currentColor'},
+  {id: 'tactile', label: 'Bold', sampleRadius: '5px', sampleBorder: '2px solid currentColor', sampleShadow: '2px 2px 0 currentColor'},
+  {id: 'cut', label: 'Cut', sampleRadius: '0px', sampleBorder: '1.5px solid currentColor', sampleClip: 'polygon(4px 0, calc(100% - 4px) 0, 100% 4px, 100% calc(100% - 4px), calc(100% - 4px) 100%, 4px 100%, 0 calc(100% - 4px), 0 4px)'},
+  {id: 'squircle', label: 'Squircle', sampleRadius: '9px', sampleBorder: '1.5px solid currentColor'},
+  {id: 'wire', label: 'Wire', sampleRadius: '4px', sampleBorder: '1.5px dashed currentColor'},
+  {id: 'brutal', label: 'Brutal', sampleRadius: '2px', sampleBorder: '2px solid currentColor', sampleShadow: '3px 3px 0 var(--ex-accent)'},
 ];
 
 const BORDER_STYLES: {id: BorderStyle; label: string}[] = [
   {id: 'solid', label: 'Solid'},
   {id: 'dashed', label: 'Dashed'},
   {id: 'dotted', label: 'Dotted'},
+  {id: 'double', label: 'Double'},
   {id: 'none', label: 'None'},
 ];
 
@@ -97,6 +159,8 @@ const SHADOW_STYLES: {id: ShadowStyle; label: string}[] = [
   {id: 'soft', label: 'Soft'},
   {id: 'deep', label: 'Deep'},
   {id: 'hard', label: 'Hard'},
+  {id: 'glow', label: 'Glow'},
+  {id: 'inset', label: 'Inset'},
 ];
 
 const CLICKER_SECTION_LABELS: Record<string, string> = {
@@ -128,31 +192,6 @@ const QUICK_FONT_TARGETS: {key: StyleColorKey; label: string}[] = [
   {key: 'accentBtnText', label: 'Button Ink'},
 ];
 
-function resizeImageToDataUrl(file: File, maxDim = 1000, quality = 0.74): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read image'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image file'));
-      img.onload = () => {
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return reject(new Error('Canvas unavailable'));
-        ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/jpeg', quality));
-      };
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
 function readFontDataUrl(file: File): Promise<{name: string; dataUrl: string}> {
   return new Promise((resolve, reject) => {
     if (file.size > 2_500_000) {
@@ -169,9 +208,10 @@ function readFontDataUrl(file: File): Promise<{name: string; dataUrl: string}> {
   });
 }
 
-export function CustomizeStudio({
+export const CustomizeStudio = memo(function CustomizeStudio({
   config,
   profileName,
+  budget,
   initialPage = 'themes',
   onPatch,
   onPatchLayout,
@@ -182,18 +222,49 @@ export function CustomizeStudio({
 }: CustomizeStudioProps) {
   const [page, setPage] = useState<StudioPageId>(initialPage);
   const [category, setCategory] = useState<'all' | LookCategory>('all');
+  const [presetQuery, setPresetQuery] = useState('');
   const [colorGroup, setColorGroup] = useState<ColorTargetGroup>('text');
   const [selectedTarget, setSelectedTarget] = useState<StyleColorKey>('titleText');
   const [notice, setNotice] = useState('');
+  const [bgUrlDraft, setBgUrlDraft] = useState(config.bgMediaUrl || '');
+  const [bgUrlErr, setBgUrlErr] = useState('');
+  const [pendingSection, setPendingSection] = useState<{section: string; tick: number} | null>(null);
   const imgRef = useRef<HTMLInputElement>(null);
   const fontRef = useRef<HTMLInputElement>(null);
+  const studioPanelRef = useRef<HTMLElement>(null);
 
   const layout = config.uiLayout;
   const cs = layout.customStyle;
-  const tokens = resolveThemeTokens(config);
+  const tokens = useMemo(() => resolveThemeTokens(config), [config]);
+  const miniBudget = useMemo<PerfBudget>(
+    () => ({
+      ...budget,
+      fpsCap: Math.min(budget.fpsCap, 15),
+      maxParticles: Math.min(budget.maxParticles, 14),
+      dprCap: 1,
+      allowBlur: false,
+    }),
+    [budget]
+  );
+  const bgInfo = useMediaAssetUrl(
+    config.bgMode === 'image' ? config.bgAssetId : '',
+    config.bgMode === 'image' ? config.bgMediaUrl : '',
+    config.bgMode === 'image' ? config.bgImageDataUrl : '',
+    budget.freezeGifs
+  );
 
-  const visibleLooks =
-    category === 'all' ? COLOR_PALETTES : COLOR_PALETTES.filter((p) => p.category === category);
+  const visibleLooks = useMemo(() => {
+    const trimmed = presetQuery.trim().toLowerCase();
+    return COLOR_PALETTES.filter((p) => {
+      if (category !== 'all' && p.category !== category) return false;
+      if (!trimmed) return true;
+      return (
+        p.label.toLowerCase().includes(trimmed) ||
+        p.tagline.toLowerCase().includes(trimmed) ||
+        p.category.toLowerCase().includes(trimmed)
+      );
+    });
+  }, [category, presetQuery]);
 
   const matchIdx = COLOR_PALETTES.findIndex(
     (p) =>
@@ -237,12 +308,6 @@ export function CustomizeStudio({
     applyLook(COLOR_PALETTES[nextIdx]);
   };
 
-  const shuffleLook = () => {
-    const pool = COLOR_PALETTES.filter((_, i) => i !== matchIdx);
-    const pick = pool[Math.floor(Math.random() * pool.length)] || COLOR_PALETTES[0];
-    applyLook(pick);
-  };
-
   const setPartColor = (key: StyleColorKey, hex: string) => {
     const norm = hex.toLowerCase();
     const nextColors = {...cs.colors, [key]: norm};
@@ -280,11 +345,67 @@ export function CustomizeStudio({
     onPatchCustomStyle({recentColors: next});
   };
 
-  const jumpToColorTarget = (key: StyleColorKey) => {
+  const jumpToColorTarget = useCallback((key: StyleColorKey) => {
     const def = STYLE_COLOR_TARGETS.find((t) => t.key === key);
     if (def) setColorGroup(def.group);
     setSelectedTarget(key);
     setPage('colors');
+    setPendingSection({section: 'colors', tick: Date.now()});
+  }, []);
+
+  const jumpToSetting = useCallback((targetPage: StudioPageId, section?: string) => {
+    setPage(targetPage);
+    setNotice('');
+    if (section) {
+      setPendingSection({section, tick: Date.now()});
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!pendingSection) return;
+    const raf = window.requestAnimationFrame(() => {
+      const root = studioPanelRef.current;
+      if (!root) return;
+      const el = root.querySelector(`[data-studio-section="${pendingSection.section}"]`) as HTMLElement | null;
+      if (!el) return;
+      el.scrollIntoView({behavior: 'smooth', block: 'center'});
+      el.classList.remove('ex-search-hit');
+      // Force reflow so repeat jumps replay the highlight pulse
+      void el.offsetWidth;
+      el.classList.add('ex-search-hit');
+    });
+    const clearTimer = window.setTimeout(() => setPendingSection(null), 1600);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(clearTimer);
+    };
+  }, [page, pendingSection]);
+
+  const isTransparentUi =
+    (cs.shellOpacity ?? 1) < 0.99 ||
+    (cs.sidebarOpacity ?? 1) < 0.99 ||
+    (cs.uiOpacity ?? 1) < 0.99;
+
+  const toggleQuickTransparent = () => {
+    if (isTransparentUi) {
+      onPatchCustomStyle({
+        shellOpacity: 1,
+        sidebarOpacity: 1,
+        blockOpacity: 0.96,
+        blockBlurPx: 0,
+        uiOpacity: 1,
+      });
+      setNotice('Returned UI to solid opacity.');
+    } else {
+      onPatchCustomStyle({
+        shellOpacity: 0.58,
+        sidebarOpacity: 0.5,
+        blockOpacity: 0.52,
+        blockBlurPx: 12,
+        uiOpacity: 1,
+      });
+      setNotice('Transparent frosted UI enabled — tune sliders in Blocks.');
+    }
   };
 
   const handleResetCurrentPage = () => {
@@ -294,6 +415,33 @@ export function CustomizeStudio({
     } else if (page === 'colors') {
       onPatchCustomStyle({colors: {}, colorAlpha: {}});
       setNotice('All per-part color overrides cleared back to Auto.');
+    } else if (page === 'effects') {
+      onPatchCustomStyle({
+        bgGradientMode: DEFAULT_CUSTOM_STYLE.bgGradientMode,
+        bgSecondaryColor: DEFAULT_CUSTOM_STYLE.bgSecondaryColor,
+        bgGradientAngle: DEFAULT_CUSTOM_STYLE.bgGradientAngle,
+        bgPattern: DEFAULT_CUSTOM_STYLE.bgPattern,
+        bgPatternOpacity: DEFAULT_CUSTOM_STYLE.bgPatternOpacity,
+        bgPatternSize: DEFAULT_CUSTOM_STYLE.bgPatternSize,
+        glowStyle: DEFAULT_CUSTOM_STYLE.glowStyle,
+        glowStrength: DEFAULT_CUSTOM_STYLE.glowStrength,
+        vignetteStrength: DEFAULT_CUSTOM_STYLE.vignetteStrength,
+        shellSaturation: DEFAULT_CUSTOM_STYLE.shellSaturation,
+        shellContrast: DEFAULT_CUSTOM_STYLE.shellContrast,
+        shellBrightness: DEFAULT_CUSTOM_STYLE.shellBrightness,
+        shellHueRotate: DEFAULT_CUSTOM_STYLE.shellHueRotate,
+        motionSpeed: DEFAULT_CUSTOM_STYLE.motionSpeed,
+        pressDepth: DEFAULT_CUSTOM_STYLE.pressDepth,
+        scrollbarStyle: DEFAULT_CUSTOM_STYLE.scrollbarStyle,
+        animatedEffect: DEFAULT_CUSTOM_STYLE.animatedEffect,
+        effectIntensity: DEFAULT_CUSTOM_STYLE.effectIntensity,
+        effectSpeed: DEFAULT_CUSTOM_STYLE.effectSpeed,
+        glowPulse: DEFAULT_CUSTOM_STYLE.glowPulse,
+        qualityMode: DEFAULT_CUSTOM_STYLE.qualityMode,
+        pauseWhenUnfocused: DEFAULT_CUSTOM_STYLE.pauseWhenUnfocused,
+        freezeGifs: DEFAULT_CUSTOM_STYLE.freezeGifs,
+      });
+      setNotice('Backdrop effects, grading, and motion reset.');
     } else if (page === 'blocks') {
       onPatchLayout({
         boxStyle: 'soft',
@@ -305,13 +453,22 @@ export function CustomizeStudio({
           borderWidthPx: DEFAULT_CUSTOM_STYLE.borderWidthPx,
           borderStyle: DEFAULT_CUSTOM_STYLE.borderStyle,
           innerRadiusPx: DEFAULT_CUSTOM_STYLE.innerRadiusPx,
+          surfaceShading: DEFAULT_CUSTOM_STYLE.surfaceShading,
+          buttonRadiusPx: DEFAULT_CUSTOM_STYLE.buttonRadiusPx,
+          inputRadiusPx: DEFAULT_CUSTOM_STYLE.inputRadiusPx,
+          paddingPx: DEFAULT_CUSTOM_STYLE.paddingPx,
+          gapScale: DEFAULT_CUSTOM_STYLE.gapScale,
           blockOpacity: DEFAULT_CUSTOM_STYLE.blockOpacity,
           blockBlurPx: DEFAULT_CUSTOM_STYLE.blockBlurPx,
+          shellOpacity: DEFAULT_CUSTOM_STYLE.shellOpacity,
+          sidebarOpacity: DEFAULT_CUSTOM_STYLE.sidebarOpacity,
+          uiOpacity: DEFAULT_CUSTOM_STYLE.uiOpacity,
           shadowStyle: DEFAULT_CUSTOM_STYLE.shadowStyle,
+          shadowOpacity: DEFAULT_CUSTOM_STYLE.shadowOpacity,
           glowStrength: DEFAULT_CUSTOM_STYLE.glowStrength,
         },
       });
-      setNotice('Block shapes, borders, and shadows reset.');
+      setNotice('Transparency, block shapes, shading, borders, and shadows reset.');
     } else if (page === 'text') {
       onPatch({fontId: 'dm', fontWeight: '400', customFontName: '', customFontDataUrl: ''});
       onPatchLayout({
@@ -319,12 +476,19 @@ export function CustomizeStudio({
         customStyle: {
           ...cs,
           monoFontId: DEFAULT_CUSTOM_STYLE.monoFontId,
+          displayFontId: DEFAULT_CUSTOM_STYLE.displayFontId,
+          textEffect: DEFAULT_CUSTOM_STYLE.textEffect,
           titleScale: DEFAULT_CUSTOM_STYLE.titleScale,
           letterSpacingEm: DEFAULT_CUSTOM_STYLE.letterSpacingEm,
+          headingWeight: DEFAULT_CUSTOM_STYLE.headingWeight,
+          buttonWeight: DEFAULT_CUSTOM_STYLE.buttonWeight,
+          displayTransform: DEFAULT_CUSTOM_STYLE.displayTransform,
+          lineHeight: DEFAULT_CUSTOM_STYLE.lineHeight,
+          tabularNumbers: DEFAULT_CUSTOM_STYLE.tabularNumbers,
         },
       });
       setNotice('Typography reset to default.');
-    } else {
+    } else if (page === 'layout') {
       onPatchLayout({
         appTitle: 'ExpieTask',
         tabOrder: ['clicker', 'keys'],
@@ -335,8 +499,20 @@ export function CustomizeStudio({
         hiddenSections: [],
         editHotkeyVk: 0x78,
         editHotkeyLabel: 'F9',
+        customStyle: {
+          ...cs,
+          sidebarPosition: DEFAULT_CUSTOM_STYLE.sidebarPosition,
+          sidebarWidthPx: DEFAULT_CUSTOM_STYLE.sidebarWidthPx,
+          navStyle: DEFAULT_CUSTOM_STYLE.navStyle,
+          showNavIcons: DEFAULT_CUSTOM_STYLE.showNavIcons,
+          showHeaderSubtitles: DEFAULT_CUSTOM_STYLE.showHeaderSubtitles,
+          brandStyle: DEFAULT_CUSTOM_STYLE.brandStyle,
+        },
       });
-      setNotice('Layout & tab names reset.');
+      setNotice('Layout, chrome, and tab names reset.');
+    } else {
+      onResetAll();
+      setNotice('Full theme and layout reset to defaults.');
     }
   };
 
@@ -344,13 +520,58 @@ export function CustomizeStudio({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    setBgUrlErr('');
     try {
-      const dataUrl = await resizeImageToDataUrl(file);
-      onPatch({bgMode: 'image', bgImageDataUrl: dataUrl});
-      setNotice('Wallpaper applied.');
-    } catch {
-      setNotice('Could not open that file. Try a PNG or JPG image.');
+      const saved = await saveUploadedMedia('bg', file, (msg) => setNotice(msg));
+      if (config.bgAssetId) {
+        void deleteMediaAsset(config.bgAssetId);
+      }
+      onPatch({
+        bgMode: 'image',
+        bgAssetId: saved.id,
+        bgMediaUrl: '',
+        bgImageDataUrl: '',
+      });
+      setBgUrlDraft('');
+      setNotice(
+        saved.compressed
+          ? `Compressed GIF ${formatBytesCompact(saved.originalSize)} → ${formatBytesCompact(saved.size)}.`
+          : saved.isGif
+            ? `Animated GIF wallpaper saved locally (${formatBytesCompact(saved.size)}).`
+            : `Wallpaper saved locally (${formatBytesCompact(saved.size)}).`
+      );
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Could not open that file. Try a GIF, PNG, JPG, or WebP.');
     }
+  };
+
+  const applyBgUrl = () => {
+    const clean = sanitizeHttpUrl(bgUrlDraft);
+    if (!clean) {
+      setBgUrlErr('Enter a direct http:// or https:// image/GIF link.');
+      return;
+    }
+    setBgUrlErr('');
+    if (config.bgAssetId) {
+      void deleteMediaAsset(config.bgAssetId);
+    }
+    onPatch({
+      bgMode: 'image',
+      bgMediaUrl: clean,
+      bgAssetId: '',
+      bgImageDataUrl: '',
+    });
+    setNotice('Backdrop URL applied.');
+  };
+
+  const removeBackdrop = () => {
+    if (config.bgAssetId) {
+      void deleteMediaAsset(config.bgAssetId);
+    }
+    onPatch({bgMode: 'color', bgImageDataUrl: '', bgMediaUrl: '', bgAssetId: ''});
+    setBgUrlDraft('');
+    setBgUrlErr('');
+    setNotice('Removed wallpaper.');
   };
 
   const handleFontUpload = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -414,6 +635,21 @@ export function CustomizeStudio({
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
+            onClick={toggleQuickTransparent}
+            aria-pressed={isTransparentUi}
+            title={isTransparentUi ? 'Switch back to solid UI' : 'Turn UI transparent (frosted glass)'}
+            className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium whitespace-nowrap ${
+              isTransparentUi
+                ? 'border border-[var(--ex-accent)] bg-[color-mix(in_srgb,var(--ex-accent)_16%,transparent)]'
+                : 'ex-btn-ghost'
+            }`}
+            style={isTransparentUi ? {color: 'var(--ex-title-text)'} : undefined}
+          >
+            <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{isTransparentUi ? 'Clear UI' : 'Transparent'}</span>
+          </button>
+          <button
+            type="button"
             onClick={handleResetCurrentPage}
             className="ex-btn-ghost h-8 rounded-lg px-2.5 text-[11px] font-medium whitespace-nowrap"
           >
@@ -439,10 +675,20 @@ export function CustomizeStudio({
         </div>
       </header>
 
-      {/* 5-Page Navigation Bar */}
+      {/* Search Customize Menu */}
+      <StudioSearchBar
+        onJumpSetting={jumpToSetting}
+        onJumpColor={jumpToColorTarget}
+        onApplyPalette={(pal) => {
+          applyLook(pal);
+          setPage('themes');
+        }}
+      />
+
+      {/* 7-Page Navigation Bar */}
       <nav
         aria-label="Customization pages"
-        className="ex-seg-track grid grid-cols-5 gap-1 rounded-xl p-1 text-[11px] font-medium"
+        className="ex-seg-track flex gap-1 overflow-x-auto rounded-xl p-1 text-[11px] font-medium sm:grid sm:grid-cols-7"
       >
         {STUDIO_PAGES.map((p) => {
           const Icon = p.icon;
@@ -456,24 +702,24 @@ export function CustomizeStudio({
                 setNotice('');
               }}
               aria-current={active ? 'page' : undefined}
-              className={`flex h-8 items-center justify-center gap-1.5 rounded-lg px-2 transition-all whitespace-nowrap ${
+              className={`flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2.5 transition-all whitespace-nowrap ${
                 active ? 'ex-seg-active' : 'ex-muted-btn'
               }`}
             >
               <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">{p.label}</span>
+              <span>{p.label}</span>
             </button>
           );
         })}
       </nav>
 
       {/* Two-Column Studio Workspace: Active Page + Live Interactive Preview */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_272px] lg:items-start">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_284px] lg:items-start">
         {/* Left: Active Customization Page */}
-        <section className="ex-block min-w-0 p-4">
+        <section ref={studioPanelRef} className="ex-block ex-contain-panel min-w-0 p-5">
           {page === 'themes' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div data-studio-section="presets" className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-[13px] font-semibold" style={{color: 'var(--ex-title-text)'}}>
                     Preset Themes
@@ -483,14 +729,6 @@ export function CustomizeStudio({
                   </p>
                 </div>
                 <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={shuffleLook}
-                    className="ex-btn-ghost flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11px] font-medium whitespace-nowrap"
-                  >
-                    <Shuffle className="h-3 w-3" style={{color: 'var(--ex-accent)'}} aria-hidden="true" />
-                    Surprise
-                  </button>
                   <button
                     type="button"
                     onClick={() => stepLook(-1)}
@@ -510,124 +748,172 @@ export function CustomizeStudio({
                 </div>
               </div>
 
-              <div className="ex-seg-track grid grid-cols-5 gap-0.5 rounded-xl p-1 text-[10.5px] font-medium">
-                {CATEGORY_TABS.map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setCategory(cat.id)}
-                    className={`h-7 rounded-lg transition-all whitespace-nowrap ${
-                      category === cat.id ? 'ex-seg-active' : 'ex-muted-btn'
-                    }`}
-                  >
-                    {cat.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="ex-scroll grid max-h-[260px] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3">
-                {visibleLooks.map((pal) => {
-                  const selected =
-                    pal.accentColor.toLowerCase() === layout.accentColor.toLowerCase() &&
-                    pal.surfaceColor.toLowerCase() === layout.surfaceColor.toLowerCase() &&
-                    overrideCount === 0;
-                  const miniRadius =
-                    pal.boxStyle === 'pill'
-                      ? '10px'
-                      : pal.boxStyle === 'crisp'
-                        ? '3px'
-                        : `${Math.max(4, Math.round(pal.radiusPx * 0.42))}px`;
-                  const miniBtnRadius =
-                    pal.boxStyle === 'pill' ? '9999px' : pal.boxStyle === 'crisp' ? '2px' : '4px';
-
-                  return (
+              <div className="space-y-2">
+                <div className="ex-seg-track flex gap-0.5 overflow-x-auto rounded-xl p-1 text-[10.5px] font-medium">
+                  {CATEGORY_TABS.map((cat) => (
                     <button
-                      key={pal.id}
+                      key={cat.id}
                       type="button"
-                      onClick={() => applyLook(pal)}
-                      aria-pressed={selected}
-                      className={`relative flex flex-col overflow-hidden rounded-xl border p-1.5 text-left transition-all ${
-                        selected
-                          ? 'border-[var(--ex-accent)] ring-2 ring-[var(--ex-focus-ring)]'
-                          : 'border-white/[0.12] hover:border-white/[0.3]'
+                      onClick={() => setCategory(cat.id)}
+                      className={`h-7 shrink-0 rounded-lg px-2.5 transition-all whitespace-nowrap ${
+                        category === cat.id ? 'ex-seg-active' : 'ex-muted-btn'
                       }`}
-                      style={{backgroundColor: pal.bgColor}}
                     >
-                      <div
-                        className="mb-1.5 flex h-10 flex-col justify-between p-1.5"
-                        style={{
-                          backgroundColor: pal.surfaceColor,
-                          border: `${pal.boxStyle === 'tactile' ? 2 : 1}px solid ${pal.borderColor}`,
-                          borderRadius: miniRadius,
-                          boxShadow: pal.boxStyle === 'tactile' ? `2px 2px 0 ${pal.borderColor}` : 'none',
-                        }}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span
-                            className="h-1.5 w-6 opacity-85"
-                            style={{backgroundColor: pal.textColor, borderRadius: miniBtnRadius}}
-                          />
-                          <span
-                            className="h-1.5 w-2.5"
-                            style={{backgroundColor: pal.accentColor, borderRadius: miniBtnRadius}}
-                          />
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <span
-                            className="h-2.5 flex-1 opacity-20"
-                            style={{backgroundColor: pal.textColor, borderRadius: miniBtnRadius}}
-                          />
-                          <span
-                            className="h-2.5 w-5"
-                            style={{backgroundColor: pal.accentColor, borderRadius: miniBtnRadius}}
-                          />
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between gap-1 px-0.5">
-                        <div className="min-w-0">
-                          <div
-                            className="truncate text-[10.5px] font-semibold leading-tight"
-                            style={{color: pal.textColor}}
-                          >
-                            {pal.label}
-                          </div>
-                          <div
-                            className="truncate text-[9px] leading-tight opacity-65"
-                            style={{color: pal.textColor}}
-                          >
-                            {pal.tagline}
-                          </div>
-                        </div>
-                        {selected && (
-                          <span
-                            className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full"
-                            style={{
-                              backgroundColor: pal.accentColor,
-                              color: getContrastInk(pal.accentColor),
-                            }}
-                          >
-                            <Check className="h-2.5 w-2.5 stroke-[3]" aria-hidden="true" />
-                          </span>
-                        )}
-                      </div>
+                      {cat.label}
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <div className="ex-field flex h-8 flex-1 items-center gap-2 rounded-lg px-2.5">
+                    <Search className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
+                    <input
+                      type="text"
+                      value={presetQuery}
+                      onChange={(e) => setPresetQuery(e.target.value)}
+                      placeholder={`Search ${COLOR_PALETTES.length} presets...`}
+                      aria-label="Search theme presets"
+                      className="min-w-0 flex-1 bg-transparent text-[11.5px] outline-none placeholder:opacity-55"
+                    />
+                    {presetQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setPresetQuery('')}
+                        className="text-[10.5px] opacity-70 hover:opacity-100 whitespace-nowrap"
+                        style={{color: 'var(--ex-muted)'}}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <span className="shrink-0 font-mono text-[10.5px] tabular-nums" style={{color: 'var(--ex-muted)'}}>
+                    {visibleLooks.length}/{COLOR_PALETTES.length}
+                  </span>
+                </div>
               </div>
 
-              {/* Wallpaper & Backdrop */}
-              <div className="ex-divider-t space-y-2.5 pt-3.5">
+              {visibleLooks.length === 0 ? (
+                <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--ex-divider)] py-8 text-center">
+                  <p className="text-[11.5px]" style={{color: 'var(--ex-muted)'}}>
+                    No presets match &ldquo;{presetQuery}&rdquo;.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPresetQuery('');
+                      setCategory('all');
+                    }}
+                    className="ex-btn-ghost h-7 rounded-lg px-3 text-[11px] font-medium"
+                  >
+                    Show all presets
+                  </button>
+                </div>
+              ) : (
+                <div className="ex-scroll grid max-h-[380px] grid-cols-2 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-3">
+                  {visibleLooks.map((pal) => {
+                    const selected =
+                      pal.accentColor.toLowerCase() === layout.accentColor.toLowerCase() &&
+                      pal.surfaceColor.toLowerCase() === layout.surfaceColor.toLowerCase() &&
+                      overrideCount === 0;
+                    const miniRadius =
+                      pal.boxStyle === 'pill'
+                        ? '10px'
+                        : pal.boxStyle === 'squircle'
+                          ? '9px'
+                          : pal.boxStyle === 'cut'
+                            ? '0px'
+                            : pal.boxStyle === 'crisp'
+                              ? '3px'
+                              : `${Math.max(4, Math.round(pal.radiusPx * 0.42))}px`;
+                    const miniBtnRadius =
+                      pal.boxStyle === 'pill' ? '9999px' : pal.boxStyle === 'crisp' || pal.boxStyle === 'cut' ? '2px' : '4px';
+
+                    return (
+                      <button
+                        key={pal.id}
+                        type="button"
+                        onClick={() => applyLook(pal)}
+                        aria-pressed={selected}
+                        className={`ex-preset-card relative flex flex-col overflow-hidden rounded-xl border p-2 text-left transition-all ${
+                          selected
+                            ? 'border-[var(--ex-accent)] ring-2 ring-[var(--ex-focus-ring)]'
+                            : 'border-white/[0.12] hover:border-white/[0.3]'
+                        }`}
+                        style={{backgroundColor: pal.bgColor}}
+                      >
+                        <div
+                          className="mb-1.5 flex h-10 flex-col justify-between p-1.5"
+                          style={{
+                            backgroundColor: pal.surfaceColor,
+                            border: `${pal.boxStyle === 'tactile' ? 2 : 1}px solid ${pal.borderColor}`,
+                            borderRadius: miniRadius,
+                            boxShadow: pal.boxStyle === 'tactile' ? `2px 2px 0 ${pal.borderColor}` : 'none',
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span
+                              className="h-1.5 w-6 opacity-85"
+                              style={{backgroundColor: pal.textColor, borderRadius: miniBtnRadius}}
+                            />
+                            <span
+                              className="h-1.5 w-2.5"
+                              style={{backgroundColor: pal.accentColor, borderRadius: miniBtnRadius}}
+                            />
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <span
+                              className="h-2.5 flex-1 opacity-20"
+                              style={{backgroundColor: pal.textColor, borderRadius: miniBtnRadius}}
+                            />
+                            <span
+                              className="h-2.5 w-5"
+                              style={{backgroundColor: pal.accentColor, borderRadius: miniBtnRadius}}
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-1 px-0.5">
+                          <div className="min-w-0">
+                            <div
+                              className="truncate text-[10.5px] font-semibold leading-tight"
+                              style={{color: pal.textColor}}
+                            >
+                              {pal.label}
+                            </div>
+                            <div
+                              className="truncate text-[9px] leading-tight opacity-65"
+                              style={{color: pal.textColor}}
+                            >
+                              {pal.tagline}
+                            </div>
+                          </div>
+                          {selected && (
+                            <span
+                              className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full"
+                              style={{
+                                backgroundColor: pal.accentColor,
+                                color: getContrastInk(pal.accentColor),
+                              }}
+                            >
+                              <Check className="h-2.5 w-2.5 stroke-[3]" aria-hidden="true" />
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Wallpaper & Animated GIF Backdrop */}
+              <div data-studio-section="backdrop" className="ex-divider-t space-y-2.5 pt-3.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[12px] font-semibold" style={{color: 'var(--ex-title-text)'}}>
-                    Wallpaper & Backdrop
+                    Wallpaper &amp; GIF Backdrop
                   </span>
-                  {(config.bgMode === 'image' || config.bgImageDataUrl) && (
+                  {(config.bgMode === 'image' || config.bgImageDataUrl || config.bgAssetId || config.bgMediaUrl) && (
                     <button
                       type="button"
-                      onClick={() => {
-                        onPatch({bgMode: 'color', bgImageDataUrl: ''});
-                        setNotice('Removed wallpaper.');
-                      }}
+                      onClick={removeBackdrop}
                       className="flex items-center gap-1 text-[10.5px] transition-opacity hover:opacity-100"
                       style={{color: 'var(--ex-muted)'}}
                     >
@@ -641,7 +927,7 @@ export function CustomizeStudio({
                   <input
                     ref={imgRef}
                     type="file"
-                    accept="image/*"
+                    accept="image/gif,image/png,image/jpeg,image/webp"
                     onChange={handleImage}
                     className="hidden"
                   />
@@ -651,7 +937,7 @@ export function CustomizeStudio({
                     className="ex-btn-ghost flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-[11.5px] font-medium whitespace-nowrap"
                   >
                     <ImagePlus className="h-3.5 w-3.5" style={{color: 'var(--ex-accent)'}} aria-hidden="true" />
-                    {config.bgImageDataUrl ? 'Change image' : 'Upload image'}
+                    {bgInfo.src ? 'Change image / GIF' : 'Upload image / GIF'}
                   </button>
                   <button
                     type="button"
@@ -665,6 +951,41 @@ export function CustomizeStudio({
                     Base color
                   </button>
                 </div>
+
+                <div className="ex-field flex h-8 items-center gap-1.5 rounded-lg px-2.5">
+                  <input
+                    type="url"
+                    value={bgUrlDraft}
+                    onChange={(e) => {
+                      setBgUrlDraft(e.target.value);
+                      setBgUrlErr('');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') applyBgUrl();
+                    }}
+                    placeholder="Or paste direct image / GIF URL..."
+                    aria-label="Wallpaper or GIF URL"
+                    className="min-w-0 flex-1 bg-transparent text-[11px] outline-none placeholder:opacity-55"
+                  />
+                  <button
+                    type="button"
+                    onClick={applyBgUrl}
+                    className="ex-btn-ghost h-6 rounded px-2 text-[10.5px] font-medium whitespace-nowrap"
+                  >
+                    Apply
+                  </button>
+                </div>
+                {bgUrlErr && <p className="text-[10.5px] text-rose-400">{bgUrlErr}</p>}
+                {bgInfo.src && (
+                  <p className="text-[10.5px]" style={{color: 'var(--ex-muted)'}}>
+                    {bgInfo.sourceKind === 'upload'
+                      ? `Stored locally off-profile${bgInfo.sizeBytes ? ` · ${formatBytesCompact(bgInfo.sizeBytes)}` : ''}${bgInfo.isGif ? ' · animated GIF' : ''}`
+                      : bgInfo.sourceKind === 'url'
+                        ? 'Loaded from direct link'
+                        : 'Saved legacy wallpaper'}
+                    {budget.freezeGifs && bgInfo.isGif ? ' · paused to first frame' : ''}
+                  </p>
+                )}
 
                 <div className="grid grid-cols-2 gap-2">
                   <label className="space-y-1">
@@ -849,12 +1170,156 @@ export function CustomizeStudio({
             </div>
           )}
 
+          {page === 'effects' && (
+            <EffectsStudioPage
+              cs={cs}
+              budget={budget}
+              onPatchCustomStyle={onPatchCustomStyle}
+              onNotice={setNotice}
+            />
+          )}
+
           {page === 'blocks' && (
-            <div className="space-y-4">
-              {/* Box shape presets */}
-              <div className="space-y-1.5">
+            <div className="space-y-5">
+              {/* UI Transparency & Frosted Glass */}
+              <div data-studio-section="transparency" className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-[12.5px] font-semibold" style={{color: 'var(--ex-title-text)'}}>
+                      UI Transparency &amp; Glass
+                    </h2>
+                    <p className="text-[11px]" style={{color: 'var(--ex-muted)'}}>
+                      Turn the window, sidebar, cards, or whole interface see-through.
+                    </p>
+                  </div>
+                  <div className="ex-seg-track flex gap-0.5 rounded-lg p-0.5 text-[10.5px]">
+                    {TRANSPARENCY_PRESETS.map((tp) => {
+                      const active =
+                        Math.abs((cs.shellOpacity ?? 1) - tp.shellOpacity) < 0.03 &&
+                        Math.abs((cs.sidebarOpacity ?? 1) - tp.sidebarOpacity) < 0.03 &&
+                        Math.abs((cs.uiOpacity ?? 1) - tp.uiOpacity) < 0.03;
+                      return (
+                        <button
+                          key={tp.id}
+                          type="button"
+                          onClick={() => {
+                            onPatchCustomStyle({
+                              shellOpacity: tp.shellOpacity,
+                              sidebarOpacity: tp.sidebarOpacity,
+                              blockOpacity: tp.blockOpacity,
+                              blockBlurPx: tp.blockBlurPx,
+                              uiOpacity: tp.uiOpacity,
+                            });
+                            setNotice(`Applied ${tp.label} transparency.`);
+                          }}
+                          className={`h-7 rounded-md px-2.5 font-medium whitespace-nowrap ${
+                            active ? 'ex-seg-active' : 'ex-muted-btn'
+                          }`}
+                        >
+                          {tp.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="space-y-1">
+                    <div className="flex justify-between text-[11px]" style={{color: 'var(--ex-muted)'}}>
+                      <span>Window opacity</span>
+                      <span className="font-mono tabular-nums" style={{color: 'var(--ex-mono-text)'}}>
+                        {Math.round((cs.shellOpacity ?? 1) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={cs.shellOpacity ?? 1}
+                      onChange={(e) => onPatchCustomStyle({shellOpacity: Number(e.target.value)})}
+                      className="studio-range w-full"
+                    />
+                  </label>
+
+                  <label className="space-y-1">
+                    <div className="flex justify-between text-[11px]" style={{color: 'var(--ex-muted)'}}>
+                      <span>Sidebar &amp; header opacity</span>
+                      <span className="font-mono tabular-nums" style={{color: 'var(--ex-mono-text)'}}>
+                        {Math.round((cs.sidebarOpacity ?? 1) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={cs.sidebarOpacity ?? 1}
+                      onChange={(e) => onPatchCustomStyle({sidebarOpacity: Number(e.target.value)})}
+                      className="studio-range w-full"
+                    />
+                  </label>
+
+                  <label className="space-y-1">
+                    <div className="flex justify-between text-[11px]" style={{color: 'var(--ex-muted)'}}>
+                      <span>Card &amp; panel opacity</span>
+                      <span className="font-mono tabular-nums" style={{color: 'var(--ex-mono-text)'}}>
+                        {Math.round(cs.blockOpacity * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={1}
+                      step={0.02}
+                      value={cs.blockOpacity}
+                      onChange={(e) => onPatchCustomStyle({blockOpacity: Number(e.target.value)})}
+                      className="studio-range w-full"
+                    />
+                  </label>
+
+                  <label className="space-y-1">
+                    <div className="flex justify-between text-[11px]" style={{color: 'var(--ex-muted)'}}>
+                      <span>Glass blur (frost)</span>
+                      <span className="font-mono tabular-nums" style={{color: 'var(--ex-mono-text)'}}>
+                        {cs.blockBlurPx}px
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={24}
+                      step={1}
+                      value={cs.blockBlurPx}
+                      onChange={(e) => onPatchCustomStyle({blockBlurPx: Number(e.target.value)})}
+                      className="studio-range w-full"
+                    />
+                  </label>
+
+                  <label className="space-y-1 sm:col-span-2">
+                    <div className="flex justify-between text-[11px]" style={{color: 'var(--ex-muted)'}}>
+                      <span>Whole UI opacity (includes text &amp; icons)</span>
+                      <span className="font-mono tabular-nums" style={{color: 'var(--ex-mono-text)'}}>
+                        {Math.round((cs.uiOpacity ?? 1) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={1}
+                      step={0.02}
+                      value={cs.uiOpacity ?? 1}
+                      onChange={(e) => onPatchCustomStyle({uiOpacity: Number(e.target.value)})}
+                      className="studio-range w-full"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Box shape presets (8 styles) */}
+              <div data-studio-section="shape" className="ex-divider-t space-y-2 pt-4">
                 <span className="block text-[12px] font-semibold" style={{color: 'var(--ex-title-text)'}}>
-                  Block & button style
+                  Block &amp; button style
                 </span>
                 <div className="grid grid-cols-4 gap-2">
                   {BOX_STYLE_OPTIONS.map((opt) => {
@@ -866,16 +1331,18 @@ export function CustomizeStudio({
                         onClick={() =>
                           onPatchLayout({
                             boxStyle: opt.id,
-                            radiusPx: opt.id === 'pill' ? 24 : opt.id === 'crisp' ? 6 : opt.id === 'tactile' ? 12 : 18,
+                            radiusPx:
+                              opt.id === 'pill' ? 24 : opt.id === 'squircle' ? 22 : opt.id === 'crisp' || opt.id === 'cut' ? 6 : opt.id === 'brutal' ? 4 : opt.id === 'tactile' ? 12 : 18,
                             customStyle: {
                               ...cs,
-                              innerRadiusPx: opt.id === 'pill' ? 18 : opt.id === 'crisp' ? 4 : opt.id === 'tactile' ? 8 : 12,
-                              borderWidthPx: opt.id === 'tactile' ? 2 : 1,
-                              shadowStyle: opt.id === 'tactile' ? 'hard' : 'soft',
+                              innerRadiusPx:
+                                opt.id === 'pill' ? 18 : opt.id === 'squircle' ? 16 : opt.id === 'crisp' || opt.id === 'cut' || opt.id === 'brutal' ? 4 : opt.id === 'tactile' ? 8 : 12,
+                              borderWidthPx: opt.id === 'tactile' || opt.id === 'brutal' ? 2 : opt.id === 'wire' ? 1.5 : 1,
+                              shadowStyle: opt.id === 'tactile' || opt.id === 'brutal' ? 'hard' : 'soft',
                             },
                           })
                         }
-                        className={`flex h-12 flex-col items-center justify-center gap-1 rounded-lg border text-[11px] font-medium transition-all ${
+                        className={`flex h-12 flex-col items-center justify-center gap-1 rounded-lg border text-[11px] font-medium transition-colors ${
                           selected
                             ? 'border-[var(--ex-accent)] bg-white/[0.1]'
                             : 'ex-btn-ghost'
@@ -886,7 +1353,8 @@ export function CustomizeStudio({
                           style={{
                             borderRadius: opt.sampleRadius,
                             border: opt.sampleBorder,
-                            boxShadow: opt.id === 'tactile' ? '2px 2px 0 currentColor' : 'none',
+                            clipPath: opt.sampleClip,
+                            boxShadow: opt.sampleShadow || 'none',
                           }}
                         />
                         <span>{opt.label}</span>
@@ -897,7 +1365,7 @@ export function CustomizeStudio({
               </div>
 
               {/* Borders */}
-              <div className="ex-divider-t grid grid-cols-1 gap-3 pt-3.5 sm:grid-cols-2">
+              <div data-studio-section="borders" className="ex-divider-t grid grid-cols-1 gap-3 pt-3.5 sm:grid-cols-2">
                 <label className="space-y-1">
                   <div className="flex justify-between text-[11px]" style={{color: 'var(--ex-muted)'}}>
                     <span>Outer corner radius</span>
@@ -956,13 +1424,13 @@ export function CustomizeStudio({
                   <span className="block text-[11px]" style={{color: 'var(--ex-muted)'}}>
                     Border style
                   </span>
-                  <div className="ex-seg-track grid grid-cols-4 gap-0.5 rounded-lg p-0.5 text-[10.5px]">
+                  <div className="ex-seg-track grid grid-cols-5 gap-0.5 rounded-lg p-0.5 text-[10.5px]">
                     {BORDER_STYLES.map((st) => (
                       <button
                         key={st.id}
                         type="button"
                         onClick={() => onPatchCustomStyle({borderStyle: st.id})}
-                        className={`h-7 rounded-md font-medium transition-all ${
+                        className={`h-7 rounded-md font-medium transition-all whitespace-nowrap ${
                           cs.borderStyle === st.id ? 'ex-seg-active' : 'ex-muted-btn'
                         }`}
                       >
@@ -973,44 +1441,8 @@ export function CustomizeStudio({
                 </div>
               </div>
 
-              {/* Glass, Opacity, Glow & Shadow */}
-              <div className="ex-divider-t grid grid-cols-1 gap-3 pt-3.5 sm:grid-cols-2">
-                <label className="space-y-1">
-                  <div className="flex justify-between text-[11px]" style={{color: 'var(--ex-muted)'}}>
-                    <span>Block opacity</span>
-                    <span className="font-mono tabular-nums" style={{color: 'var(--ex-mono-text)'}}>
-                      {Math.round(cs.blockOpacity * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.1}
-                    max={1}
-                    step={0.02}
-                    value={cs.blockOpacity}
-                    onChange={(e) => onPatchCustomStyle({blockOpacity: Number(e.target.value)})}
-                    className="studio-range w-full"
-                  />
-                </label>
-
-                <label className="space-y-1">
-                  <div className="flex justify-between text-[11px]" style={{color: 'var(--ex-muted)'}}>
-                    <span>Glass blur</span>
-                    <span className="font-mono tabular-nums" style={{color: 'var(--ex-mono-text)'}}>
-                      {cs.blockBlurPx}px
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={20}
-                    step={1}
-                    value={cs.blockBlurPx}
-                    onChange={(e) => onPatchCustomStyle({blockBlurPx: Number(e.target.value)})}
-                    className="studio-range w-full"
-                  />
-                </label>
-
+              {/* Glow & Shadow */}
+              <div data-studio-section="shadow" className="ex-divider-t grid grid-cols-1 gap-3 pt-3.5 sm:grid-cols-2">
                 <label className="space-y-1">
                   <div className="flex justify-between text-[11px]" style={{color: 'var(--ex-muted)'}}>
                     <span>Top glow strength</span>
@@ -1033,13 +1465,13 @@ export function CustomizeStudio({
                   <span className="block text-[11px]" style={{color: 'var(--ex-muted)'}}>
                     Window shadow
                   </span>
-                  <div className="ex-seg-track grid grid-cols-4 gap-0.5 rounded-lg p-0.5 text-[10.5px]">
+                  <div className="ex-seg-track grid grid-cols-3 gap-0.5 rounded-lg p-0.5 text-[10.5px] sm:grid-cols-6">
                     {SHADOW_STYLES.map((sh) => (
                       <button
                         key={sh.id}
                         type="button"
                         onClick={() => onPatchCustomStyle({shadowStyle: sh.id})}
-                        className={`h-7 rounded-md font-medium transition-all ${
+                        className={`h-7 rounded-md font-medium transition-all whitespace-nowrap ${
                           cs.shadowStyle === sh.id ? 'ex-seg-active' : 'ex-muted-btn'
                         }`}
                       >
@@ -1051,7 +1483,7 @@ export function CustomizeStudio({
               </div>
 
               {/* Spacing & Width + Quick Border Color Links */}
-              <div className="ex-divider-t grid grid-cols-1 gap-3 pt-3.5 sm:grid-cols-2">
+              <div data-studio-section="spacing" className="ex-divider-t grid grid-cols-1 gap-3 pt-3.5 sm:grid-cols-2">
                 <div className="space-y-1">
                   <span className="block text-[11px]" style={{color: 'var(--ex-muted)'}}>
                     Spacing density
@@ -1124,13 +1556,15 @@ export function CustomizeStudio({
                   </button>
                 ))}
               </div>
+
+              <ExtraBlockGeometryControls cs={cs} onPatchCustomStyle={onPatchCustomStyle} />
             </div>
           )}
 
           {page === 'text' && (
             <div className="space-y-4">
               {/* Font Families */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div data-studio-section="fonts" className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1">
                   <span className="block text-[11px] font-medium" style={{color: 'var(--ex-muted)'}}>
                     Main font
@@ -1318,13 +1752,15 @@ export function CustomizeStudio({
                   </button>
                 ))}
               </div>
+
+              <ExtraTextControls cs={cs} onPatchCustomStyle={onPatchCustomStyle} />
             </div>
           )}
 
           {page === 'layout' && (
             <div className="space-y-4">
               {/* App Name & Tab Controls */}
-              <div className="space-y-2">
+              <div data-studio-section="layout-brand" className="space-y-2">
                 <label className="ex-field flex h-10 items-center gap-2 rounded-lg px-3">
                   <span className="shrink-0 text-[11px] font-medium" style={{color: 'var(--ex-muted)'}}>
                     App title
@@ -1393,7 +1829,7 @@ export function CustomizeStudio({
               </div>
 
               {/* Section Visibility & Order */}
-              <div className="ex-divider-t grid grid-cols-1 gap-3 pt-3.5 sm:grid-cols-2">
+              <div data-studio-section="layout-sections" className="ex-divider-t grid grid-cols-1 gap-3 pt-3.5 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <span className="block text-[11px] font-semibold" style={{color: 'var(--ex-title-text)'}}>
                     Autoclicker sections
@@ -1509,7 +1945,19 @@ export function CustomizeStudio({
                   onChange={(vk, label) => onPatchLayout({editHotkeyVk: vk, editHotkeyLabel: label})}
                 />
               </div>
+
+              <ExtraLayoutChromeControls cs={cs} onPatchCustomStyle={onPatchCustomStyle} />
             </div>
+          )}
+
+          {page === 'export' && (
+            <ExportStudioPage
+              config={config}
+              onPatch={onPatch}
+              onPatchLayout={onPatchLayout}
+              onPatchCustomStyle={onPatchCustomStyle}
+              onNotice={setNotice}
+            />
           )}
 
           {notice && (
@@ -1527,24 +1975,41 @@ export function CustomizeStudio({
           </div>
 
           <div
-            onClick={() => jumpToColorTarget('shellBorder')}
-            role="presentation"
-            className="ex-theme-shell relative cursor-pointer overflow-hidden p-3.5 transition-all"
-            style={{
-              backgroundColor: tokens.effectiveColors.shellBg,
-              fontSize: `${Math.round(12 * layout.fontScale)}px`,
-              fontWeight: Number(config.fontWeight || '400'),
-              letterSpacing: `${cs.letterSpacingEm}em`,
-            }}
+            className={`rounded-2xl ${
+              isTransparentUi
+                ? tokens.isLight
+                  ? 'ex-transparency-backdrop-light p-2'
+                  : 'ex-transparency-backdrop p-2'
+                : ''
+            }`}
           >
-            {/* Preview top ambient glow */}
             <div
-              className="pointer-events-none absolute inset-x-0 top-0 h-28"
+              onClick={() => jumpToColorTarget('shellBorder')}
+              role="presentation"
+              className="ex-theme-shell relative cursor-pointer overflow-hidden p-3.5 transition-all"
               style={{
-                opacity: cs.glowStrength,
-                background: 'radial-gradient(ellipse 80% 100% at 50% 0%, var(--ex-glow-color) 0%, transparent 72%)',
+                backgroundColor: 'var(--ex-shell-bg)',
+                opacity: cs.uiOpacity ?? 1,
+                fontSize: `${Math.round(12 * layout.fontScale)}px`,
+                fontWeight: Number(config.fontWeight || '400'),
+                letterSpacing: `${cs.letterSpacingEm}em`,
               }}
-              aria-hidden="true"
+            >
+            {/* Preview backdrop layers (uses lean AtmosphereLayer capped to preview budget) */}
+            <AtmosphereLayer
+              cs={cs}
+              bgMode={config.bgMode}
+              bgImageDataUrl={config.bgImageDataUrl}
+              bgMediaUrl={config.bgMediaUrl}
+              bgAssetId={config.bgAssetId}
+              bgFit={config.bgFit}
+              bgPosition={config.bgPosition}
+              bgBlurPx={config.bgBlurPx}
+              scrimOpacity={config.scrimOpacity}
+              accentColor={layout.accentColor}
+              isLightTheme={tokens.isLight}
+              budget={miniBudget}
+              mini
             />
 
             <div className="relative z-10 space-y-2.5">
@@ -1557,7 +2022,7 @@ export function CustomizeStudio({
                     jumpToColorTarget('titleText');
                   }}
                   title="Edit Title text color"
-                  className="ex-title truncate text-left font-bold hover:underline"
+                  className="ex-title ex-text-fx truncate text-left font-bold hover:underline"
                 >
                   {layout.appTitle}
                 </button>
@@ -1707,6 +2172,7 @@ export function CustomizeStudio({
                 </button>
               </div>
             </div>
+            </div>
           </div>
 
           <p className="px-0.5 text-[10px]" style={{color: 'var(--ex-muted)'}}>
@@ -1716,4 +2182,4 @@ export function CustomizeStudio({
       </div>
     </div>
   );
-}
+});

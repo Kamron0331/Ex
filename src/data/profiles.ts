@@ -1,21 +1,38 @@
 import {
+  AnimatedEffectMode,
+  BgGradientMode,
+  BgPatternMode,
   BorderStyle,
+  BrandStyle,
   ClickerSectionId,
   CustomStyleConfig,
   DEFAULT_CONFIG,
   DEFAULT_CUSTOM_STYLE,
   DEFAULT_UI_LAYOUT,
   DEFAULT_WATCHDOG_CONFIG,
+  DisplayTransform,
+  ExtendedFontWeight,
+  GlowStyle,
   KeySectionId,
+  MotionSpeed,
+  NavStyle,
+  PressDepth,
   Profile,
   ProfileStore,
+  QualityMode,
+  ScrollbarStyle,
   ShadowStyle,
+  SidebarPosition,
   SpammerConfig,
+  StickerPosition,
   StyleColorKey,
+  SurfaceShading,
   TabId,
+  TextEffectMode,
   UiLayoutConfig,
   WatchdogConfig,
 } from '../types/spammer';
+import {deleteMediaAsset, sanitizeHttpUrl} from '../utils/mediaStore';
 
 export const PROFILES_KEY = 'expietask_profiles_v1';
 const LEGACY_KEY = 'expietask_v3';
@@ -84,13 +101,21 @@ function sanitizeCustomStyle(raw: unknown): CustomStyleConfig {
     }
   }
   const borderStyle: BorderStyle =
-    s.borderStyle === 'dashed' || s.borderStyle === 'dotted' || s.borderStyle === 'none'
+    s.borderStyle === 'dashed' || s.borderStyle === 'dotted' || s.borderStyle === 'double' || s.borderStyle === 'none'
       ? s.borderStyle
       : 'solid';
   const shadowStyle: ShadowStyle =
-    s.shadowStyle === 'none' || s.shadowStyle === 'deep' || s.shadowStyle === 'hard'
+    s.shadowStyle === 'none' || s.shadowStyle === 'deep' || s.shadowStyle === 'hard' || s.shadowStyle === 'glow' || s.shadowStyle === 'inset'
       ? s.shadowStyle
       : 'soft';
+  const clampOpt = (val: unknown, fallback: number, min: number, max: number, decimals = 2) =>
+    typeof val === 'number' && Number.isFinite(val)
+      ? Math.max(min, Math.min(max, Number(val.toFixed(decimals))))
+      : fallback;
+  const clampNullable = (val: unknown, min: number, max: number): number | null =>
+    typeof val === 'number' && Number.isFinite(val) ? Math.max(min, Math.min(max, Math.round(val))) : null;
+  const pick = <T extends string>(val: unknown, allowed: readonly T[], fallback: T): T =>
+    typeof val === 'string' && (allowed as readonly string[]).includes(val) ? (val as T) : fallback;
   const recentRaw = Array.isArray(s.recentColors) ? s.recentColors : DEFAULT_CUSTOM_STYLE.recentColors;
   const recentColors: string[] = [];
   for (const c of recentRaw) {
@@ -103,41 +128,97 @@ function sanitizeCustomStyle(raw: unknown): CustomStyleConfig {
   return {
     colors,
     colorAlpha,
-    borderWidthPx:
-      typeof s.borderWidthPx === 'number' && Number.isFinite(s.borderWidthPx)
-        ? Math.max(0, Math.min(4, Number(s.borderWidthPx.toFixed(1))))
-        : DEFAULT_CUSTOM_STYLE.borderWidthPx,
+    borderWidthPx: clampOpt(s.borderWidthPx, DEFAULT_CUSTOM_STYLE.borderWidthPx, 0, 6, 1),
     borderStyle,
-    innerRadiusPx:
-      typeof s.innerRadiusPx === 'number' && Number.isFinite(s.innerRadiusPx)
-        ? Math.max(0, Math.min(24, Math.round(s.innerRadiusPx)))
-        : DEFAULT_CUSTOM_STYLE.innerRadiusPx,
-    blockOpacity:
-      typeof s.blockOpacity === 'number' && Number.isFinite(s.blockOpacity)
-        ? Math.max(0.1, Math.min(1, Number(s.blockOpacity.toFixed(2))))
-        : DEFAULT_CUSTOM_STYLE.blockOpacity,
-    blockBlurPx:
-      typeof s.blockBlurPx === 'number' && Number.isFinite(s.blockBlurPx)
-        ? Math.max(0, Math.min(20, Math.round(s.blockBlurPx)))
-        : DEFAULT_CUSTOM_STYLE.blockBlurPx,
+    innerRadiusPx: Math.round(clampOpt(s.innerRadiusPx, DEFAULT_CUSTOM_STYLE.innerRadiusPx, 0, 28, 0)),
+    blockOpacity: clampOpt(s.blockOpacity, DEFAULT_CUSTOM_STYLE.blockOpacity, 0.05, 1, 2),
+    blockBlurPx: Math.round(clampOpt(s.blockBlurPx, DEFAULT_CUSTOM_STYLE.blockBlurPx, 0, 28, 0)),
+    shellOpacity: clampOpt(s.shellOpacity, DEFAULT_CUSTOM_STYLE.shellOpacity ?? 1, 0, 1, 2),
+    sidebarOpacity: clampOpt(s.sidebarOpacity, DEFAULT_CUSTOM_STYLE.sidebarOpacity ?? 1, 0, 1, 2),
+    uiOpacity: clampOpt(s.uiOpacity, DEFAULT_CUSTOM_STYLE.uiOpacity ?? 1, 0.2, 1, 2),
     shadowStyle,
-    glowStrength:
-      typeof s.glowStrength === 'number' && Number.isFinite(s.glowStrength)
-        ? Math.max(0, Math.min(1, Number(s.glowStrength.toFixed(2))))
-        : DEFAULT_CUSTOM_STYLE.glowStrength,
+    glowStrength: clampOpt(s.glowStrength, DEFAULT_CUSTOM_STYLE.glowStrength, 0, 1, 2),
     monoFontId:
       typeof s.monoFontId === 'string' && s.monoFontId.trim()
         ? s.monoFontId.trim()
         : DEFAULT_CUSTOM_STYLE.monoFontId,
-    titleScale:
-      typeof s.titleScale === 'number' && Number.isFinite(s.titleScale)
-        ? Math.max(0.85, Math.min(1.5, Number(s.titleScale.toFixed(2))))
-        : DEFAULT_CUSTOM_STYLE.titleScale,
-    letterSpacingEm:
-      typeof s.letterSpacingEm === 'number' && Number.isFinite(s.letterSpacingEm)
-        ? Math.max(-0.03, Math.min(0.12, Number(s.letterSpacingEm.toFixed(3))))
-        : DEFAULT_CUSTOM_STYLE.letterSpacingEm,
+    titleScale: clampOpt(s.titleScale, DEFAULT_CUSTOM_STYLE.titleScale, 0.8, 1.65, 2),
+    letterSpacingEm: clampOpt(s.letterSpacingEm, DEFAULT_CUSTOM_STYLE.letterSpacingEm, -0.04, 0.16, 3),
     recentColors,
+    bgGradientMode: pick<BgGradientMode>(s.bgGradientMode, ['none', 'linear', 'radial', 'aurora', 'split'], 'none'),
+    bgSecondaryColor: sanitizeColor(s.bgSecondaryColor, DEFAULT_CUSTOM_STYLE.bgSecondaryColor || '#1f2937'),
+    bgGradientAngle: Math.round(clampOpt(s.bgGradientAngle, 135, 0, 360, 0)),
+    bgPattern: pick<BgPatternMode>(
+      s.bgPattern,
+      ['none', 'dots', 'grid', 'graph', 'stripes', 'scanlines', 'crosshatch', 'hex', 'radial-dots'],
+      'none'
+    ),
+    bgPatternOpacity: clampOpt(s.bgPatternOpacity, 0.14, 0, 0.65, 2),
+    bgPatternSize: Math.round(clampOpt(s.bgPatternSize, 22, 8, 64, 0)),
+    glowStyle: pick<GlowStyle>(s.glowStyle, ['top', 'corners', 'bottom', 'halo'], 'top'),
+    vignetteStrength: clampOpt(s.vignetteStrength, 0, 0, 0.85, 2),
+    shellSaturation: clampOpt(s.shellSaturation, 1, 0.3, 2, 2),
+    shellContrast: clampOpt(s.shellContrast, 1, 0.7, 1.4, 2),
+    shellBrightness: clampOpt(s.shellBrightness, 1, 0.7, 1.3, 2),
+    shellHueRotate: Math.round(clampOpt(s.shellHueRotate, 0, 0, 360, 0)),
+    shadowOpacity: clampOpt(s.shadowOpacity, 0.72, 0, 1, 2),
+    sidebarPosition: pick<SidebarPosition>(s.sidebarPosition, ['left', 'right', 'top'], 'left'),
+    sidebarWidthPx: Math.round(clampOpt(s.sidebarWidthPx, 232, 180, 310, 0)),
+    navStyle: pick<NavStyle>(s.navStyle, ['tint', 'outline', 'solid', 'underline', 'text'], 'tint'),
+    showNavIcons: typeof s.showNavIcons === 'boolean' ? s.showNavIcons : true,
+    showHeaderSubtitles: typeof s.showHeaderSubtitles === 'boolean' ? s.showHeaderSubtitles : true,
+    brandStyle: pick<BrandStyle>(s.brandStyle, ['plain', 'upper', 'bracket', 'accent'], 'plain'),
+    surfaceShading: pick<SurfaceShading>(
+      s.surfaceShading,
+      ['matte', 'top-lit', 'recessed', 'rim', 'gloss', 'duotone'],
+      'matte'
+    ),
+    textEffect: pick<TextEffectMode>(
+      s.textEffect,
+      ['none', 'rainbow', 'glitch', 'fade', 'shimmer', 'neon'],
+      'none'
+    ),
+    buttonRadiusPx: clampNullable(s.buttonRadiusPx, 0, 9999),
+    inputRadiusPx: clampNullable(s.inputRadiusPx, 0, 28),
+    paddingPx: clampNullable(s.paddingPx, 8, 36),
+    gapScale: clampOpt(s.gapScale, 1, 0.5, 1.8, 2),
+    motionSpeed: pick<MotionSpeed>(s.motionSpeed, ['instant', 'snappy', 'smooth', 'relaxed'], 'smooth'),
+    pressDepth: pick<PressDepth>(s.pressDepth, ['flat', 'subtle', 'tactile', 'spring'], 'subtle'),
+    scrollbarStyle: pick<ScrollbarStyle>(s.scrollbarStyle, ['thin', 'hidden', 'accent', 'wide'], 'thin'),
+    displayFontId:
+      typeof s.displayFontId === 'string' && s.displayFontId.trim()
+        ? s.displayFontId.trim()
+        : DEFAULT_CUSTOM_STYLE.displayFontId,
+    headingWeight: pick<ExtendedFontWeight>(s.headingWeight, ['400', '500', '600', '700'], '600'),
+    buttonWeight: pick<ExtendedFontWeight>(s.buttonWeight, ['400', '500', '600', '700'], '600'),
+    displayTransform: pick<DisplayTransform>(
+      s.displayTransform,
+      ['none', 'uppercase', 'lowercase', 'capitalize'],
+      'none'
+    ),
+    lineHeight: clampOpt(s.lineHeight, 1.45, 1.15, 2, 2),
+    tabularNumbers: typeof s.tabularNumbers === 'boolean' ? s.tabularNumbers : true,
+    animatedEffect: pick<AnimatedEffectMode>(
+      s.animatedEffect,
+      ['none', 'aurora-drift', 'gradient-shift', 'scanline-drift', 'snow', 'embers', 'dust', 'rain', 'starfield'],
+      'none'
+    ),
+    effectIntensity: clampOpt(s.effectIntensity, 0.6, 0.1, 1, 2),
+    effectSpeed: clampOpt(s.effectSpeed, 1, 0.25, 2, 2),
+    glowPulse: typeof s.glowPulse === 'boolean' ? s.glowPulse : false,
+    qualityMode: pick<QualityMode>(s.qualityMode, ['auto', 'potato', 'balanced', 'smooth'], 'auto'),
+    pauseWhenUnfocused: typeof s.pauseWhenUnfocused === 'boolean' ? s.pauseWhenUnfocused : true,
+    freezeGifs: typeof s.freezeGifs === 'boolean' ? s.freezeGifs : false,
+    stickerUrl: typeof s.stickerUrl === 'string' ? sanitizeHttpUrl(s.stickerUrl) : '',
+    stickerAssetId: typeof s.stickerAssetId === 'string' ? s.stickerAssetId.trim().slice(0, 80) : '',
+    stickerPosition: pick<StickerPosition>(
+      s.stickerPosition,
+      ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'center'],
+      'bottom-right'
+    ),
+    stickerSizePx: Math.round(clampOpt(s.stickerSizePx, 112, 48, 240, 0)),
+    stickerOpacity: clampOpt(s.stickerOpacity, 0.85, 0.1, 1, 2),
+    stickerFlipX: typeof s.stickerFlipX === 'boolean' ? s.stickerFlipX : false,
   };
 }
 
@@ -173,7 +254,16 @@ function sanitizeLayout(raw: unknown): UiLayoutConfig {
     widthPx: typeof l.widthPx === 'number' ? Math.max(320, Math.min(560, Math.round(l.widthPx))) : DEFAULT_UI_LAYOUT.widthPx,
     radiusPx: typeof l.radiusPx === 'number' ? Math.max(0, Math.min(28, Math.round(l.radiusPx))) : DEFAULT_UI_LAYOUT.radiusPx,
     density: l.density === 'compact' || l.density === 'roomy' ? l.density : 'normal',
-    boxStyle: l.boxStyle === 'pill' || l.boxStyle === 'crisp' || l.boxStyle === 'tactile' ? l.boxStyle : 'soft',
+    boxStyle:
+      l.boxStyle === 'pill' ||
+      l.boxStyle === 'crisp' ||
+      l.boxStyle === 'tactile' ||
+      l.boxStyle === 'cut' ||
+      l.boxStyle === 'squircle' ||
+      l.boxStyle === 'wire' ||
+      l.boxStyle === 'brutal'
+        ? l.boxStyle
+        : 'soft',
     fontScale: typeof l.fontScale === 'number' ? Math.max(0.85, Math.min(1.25, Number(l.fontScale.toFixed(2)))) : DEFAULT_UI_LAYOUT.fontScale,
     accentColor: sanitizeColor(l.accentColor, DEFAULT_UI_LAYOUT.accentColor),
     surfaceColor: sanitizeColor(l.surfaceColor, DEFAULT_UI_LAYOUT.surfaceColor),
@@ -242,6 +332,8 @@ function sanitizeConfig(raw: unknown): SpammerConfig {
     ...DEFAULT_CONFIG,
     ...p,
     bgMode: p.bgMode === 'image' ? 'image' : 'color',
+    bgMediaUrl: typeof p.bgMediaUrl === 'string' ? sanitizeHttpUrl(p.bgMediaUrl) : '',
+    bgAssetId: typeof p.bgAssetId === 'string' ? p.bgAssetId.trim().slice(0, 80) : '',
     bgFit,
     bgPosition,
     bgBlurPx,
@@ -406,7 +498,18 @@ export function renameProfile(store: ProfileStore, id: string, rawName: string):
 }
 
 export function deleteProfile(store: ProfileStore, id: string): ProfileStore {
+  const removed = store.profiles.find((p) => p.id === id);
   const remaining = store.profiles.filter((p) => p.id !== id);
+  if (removed) {
+    const bgId = removed.config.bgAssetId;
+    const stickerId = removed.config.uiLayout.customStyle.stickerAssetId;
+    if (bgId && !remaining.some((p) => p.config.bgAssetId === bgId)) {
+      void deleteMediaAsset(bgId);
+    }
+    if (stickerId && !remaining.some((p) => p.config.uiLayout.customStyle.stickerAssetId === stickerId)) {
+      void deleteMediaAsset(stickerId);
+    }
+  }
   if (remaining.length === 0) return createDefaultStore();
   return {
     activeId: store.activeId === id ? remaining[0].id : store.activeId,
@@ -443,9 +546,20 @@ function base64UrlToUtf8(b64url: string): string {
 export function encodeProfileShareCode(profile: Profile): string {
   const cleanConfig: SpammerConfig = {
     ...cloneConfig(profile.config),
-    bgMode: profile.config.bgMode === 'image' ? 'color' : profile.config.bgMode,
+    bgMode:
+      profile.config.bgMode === 'image' && profile.config.bgMediaUrl
+        ? 'image'
+        : 'color',
     bgImageDataUrl: '',
+    bgAssetId: '',
     customFontDataUrl: '',
+    uiLayout: {
+      ...cloneConfig(profile.config).uiLayout,
+      customStyle: {
+        ...cloneConfig(profile.config).uiLayout.customStyle,
+        stickerAssetId: '',
+      },
+    },
   };
   if (cleanConfig.fontId === 'custom') {
     cleanConfig.fontId = 'dm';

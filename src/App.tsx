@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {CSSProperties, ReactNode, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AhkPanel, AhkWatchdogActions, NativeMonitorFrame} from './components/AhkPanel';
+import {AtmosphereLayer} from './components/AtmosphereLayer';
 import {CustomizeStudio} from './components/CustomizeStudio';
 import {KeyCaptureControl} from './components/KeyCaptureControl';
 import {LiveTesterPanel} from './components/LiveTesterPanel';
@@ -36,6 +37,7 @@ import {
   syncNativeHotkeys,
 } from './desktop/bridge';
 import {
+  BrandStyle,
   ClickType,
   ClickerSectionId,
   CustomStyleConfig,
@@ -56,6 +58,8 @@ import {
   totalIntervalMs,
 } from './types/spammer';
 import {resolveThemeTokens} from './utils/colorMath';
+import {deleteMediaAsset} from './utils/mediaStore';
+import {usePerfBudget} from './utils/usePerfBudget';
 
 type WorkspaceView = TabId | 'ahk' | 'watchdog';
 
@@ -77,7 +81,6 @@ export default function App() {
   const [studioOpen, setStudioOpen] = useState(false);
   const [ahkNativeFrame, setAhkNativeFrame] = useState<NativeMonitorFrame | null>(null);
   const [ahkScriptName, setAhkScriptName] = useState('');
-  const [bgFailed, setBgFailed] = useState(false);
   const [storageNote, setStorageNote] = useState('');
   const [hexDraft, setHexDraft] = useState('');
   const [hexErr, setHexErr] = useState(false);
@@ -90,6 +93,12 @@ export default function App() {
   const activeProfile = store.profiles.find((p) => p.id === store.activeId) || store.profiles[0];
   const config = activeProfile.config;
   const layout = config.uiLayout;
+  const cs = layout.customStyle;
+  const perfBudget = usePerfBudget(
+    cs.qualityMode || 'auto',
+    cs.pauseWhenUnfocused !== false,
+    Boolean(cs.freezeGifs)
+  );
 
   const watchdog = useMemo<WatchdogConfig>(
     () => ({...DEFAULT_WATCHDOG_CONFIG, ...(config.watchdog || {})}),
@@ -114,42 +123,48 @@ export default function App() {
     []
   );
 
-  const patchLayout = (lp: Partial<UiLayoutConfig>) =>
-    setStore((prev) => ({
-      ...prev,
-      profiles: prev.profiles.map((prof) =>
-        prof.id === prev.activeId
-          ? {
-              ...prof,
-              updatedAt: Date.now(),
-              config: {
-                ...prof.config,
-                uiLayout: {...prof.config.uiLayout, ...lp},
-              },
-            }
-          : prof
-      ),
-    }));
-
-  const patchCustomStyle = (cp: Partial<CustomStyleConfig>) =>
-    setStore((prev) => ({
-      ...prev,
-      profiles: prev.profiles.map((prof) =>
-        prof.id === prev.activeId
-          ? {
-              ...prof,
-              updatedAt: Date.now(),
-              config: {
-                ...prof.config,
-                uiLayout: {
-                  ...prof.config.uiLayout,
-                  customStyle: {...prof.config.uiLayout.customStyle, ...cp},
+  const patchLayout = useCallback(
+    (lp: Partial<UiLayoutConfig>) =>
+      setStore((prev) => ({
+        ...prev,
+        profiles: prev.profiles.map((prof) =>
+          prof.id === prev.activeId
+            ? {
+                ...prof,
+                updatedAt: Date.now(),
+                config: {
+                  ...prof.config,
+                  uiLayout: {...prof.config.uiLayout, ...lp},
                 },
-              },
-            }
-          : prof
-      ),
-    }));
+              }
+            : prof
+        ),
+      })),
+    []
+  );
+
+  const patchCustomStyle = useCallback(
+    (cp: Partial<CustomStyleConfig>) =>
+      setStore((prev) => ({
+        ...prev,
+        profiles: prev.profiles.map((prof) =>
+          prof.id === prev.activeId
+            ? {
+                ...prof,
+                updatedAt: Date.now(),
+                config: {
+                  ...prof.config,
+                  uiLayout: {
+                    ...prof.config.uiLayout,
+                    customStyle: {...prof.config.uiLayout.customStyle, ...cp},
+                  },
+                },
+              }
+            : prof
+        ),
+      })),
+    []
+  );
 
   const patchWatchdog = useCallback(
     (wp: Partial<WatchdogConfig>) =>
@@ -199,6 +214,8 @@ export default function App() {
   }, []);
 
   const resetAll = () => {
+    if (config.bgAssetId) void deleteMediaAsset(config.bgAssetId);
+    if (cs.stickerAssetId) void deleteMediaAsset(cs.stickerAssetId);
     setStore((prev) => ({
       ...prev,
       profiles: prev.profiles.map((prof) =>
@@ -211,6 +228,8 @@ export default function App() {
                 bgMode: 'color',
                 bgColor: '#11141a',
                 bgImageDataUrl: '',
+                bgMediaUrl: '',
+                bgAssetId: '',
                 bgFit: 'cover',
                 bgPosition: 'center',
                 bgBlurPx: 0,
@@ -242,6 +261,8 @@ export default function App() {
   };
 
   const resetLook = () => {
+    if (config.bgAssetId) void deleteMediaAsset(config.bgAssetId);
+    if (cs.stickerAssetId) void deleteMediaAsset(cs.stickerAssetId);
     setStore((prev) => ({
       ...prev,
       profiles: prev.profiles.map((prof) =>
@@ -254,6 +275,8 @@ export default function App() {
                 bgMode: 'color',
                 bgColor: '#11141a',
                 bgImageDataUrl: '',
+                bgMediaUrl: '',
+                bgAssetId: '',
                 bgFit: 'cover',
                 bgPosition: 'center',
                 bgBlurPx: 0,
@@ -272,9 +295,10 @@ export default function App() {
                   borderColor: DEFAULT_UI_LAYOUT.borderColor,
                   textColor: DEFAULT_UI_LAYOUT.textColor,
                   customStyle: {
-                    ...prof.config.uiLayout.customStyle,
+                    ...DEFAULT_CUSTOM_STYLE,
                     colors: {},
                     colorAlpha: {},
+                    recentColors: prof.config.uiLayout.customStyle.recentColors.slice(),
                   },
                 },
               },
@@ -426,34 +450,21 @@ export default function App() {
     setHexErr(false);
   };
 
-  const bgSrc = config.bgMode === 'image' && config.bgImageDataUrl ? config.bgImageDataUrl : '';
-
-  useEffect(() => {
-    setBgFailed(false);
-  }, [bgSrc]);
-
   const totalMs = totalIntervalMs(config);
   const gapClass = layout.density === 'compact' ? 'space-y-3' : layout.density === 'roomy' ? 'space-y-6' : 'space-y-5';
-
-  const bgObjectPos =
-    config.bgPosition === 'top'
-      ? 'object-top'
-      : config.bgPosition === 'bottom'
-        ? 'object-bottom'
-        : config.bgPosition === 'left'
-          ? 'object-left'
-          : config.bgPosition === 'right'
-            ? 'object-right'
-            : 'object-center';
-  const bgObjectFit =
-    config.bgFit === 'contain' ? 'object-contain' : config.bgFit === 'fill' ? 'object-fill' : 'object-cover';
 
   const tokens = useMemo(() => resolveThemeTokens(config), [config]);
   const isLightTheme = tokens.isLight;
 
+  const isTransparentShell =
+    (cs.shellOpacity ?? 1) < 0.99 ||
+    (cs.sidebarOpacity ?? 1) < 0.99 ||
+    (cs.uiOpacity ?? 1) < 0.99;
+
   const shellStyle = {
     ...tokens.cssVars,
-    backgroundColor: tokens.effectiveColors.shellBg,
+    backgroundColor: 'var(--ex-shell-bg)',
+    opacity: cs.uiOpacity ?? 1,
     maxWidth: ahkOpen && ahkNativeFrame && !studioOpen
       ? `${Math.min((typeof window !== 'undefined' ? window.screen?.availWidth || 1280 : 1280) - 32, Math.max(820, ahkNativeFrame.width + 296))}px`
       : '1080px',
@@ -1037,12 +1048,41 @@ export default function App() {
     ? {title: 'Customize Studio', subtitle: `Editing look for profile “${activeProfile.name}”`}
     : headerMeta[activeView];
 
+  const sidebarPos = cs.sidebarPosition || 'left';
+  const isTopBar = sidebarPos === 'top';
+  const isRightRail = sidebarPos === 'right';
+  const showNavIcons = cs.showNavIcons !== false;
+  const showHeaderSubtitles = cs.showHeaderSubtitles !== false;
+  const brandStyle: BrandStyle = cs.brandStyle || 'plain';
+
+  const renderBrandWordmark = (title: string) => {
+    const clean = title || 'ExpieTask';
+    if (brandStyle === 'upper') return clean.toUpperCase();
+    if (brandStyle === 'bracket') return `[${clean}]`;
+    if (brandStyle === 'accent') {
+      const split = Math.max(1, Math.ceil(clean.length / 2));
+      return (
+        <>
+          <span style={{color: 'var(--ex-accent)'}}>{clean.slice(0, split)}</span>
+          {clean.slice(split)}
+        </>
+      );
+    }
+    return clean;
+  };
+
   return (
     <div
       className={
         inDesktop
           ? 'flex min-h-screen w-full items-stretch justify-center bg-transparent p-0'
-          : 'flex min-h-screen w-full items-center justify-center p-4 transition-colors duration-300 md:p-6'
+          : `flex min-h-screen w-full items-center justify-center p-4 transition-colors duration-300 md:p-6 ${
+              isTransparentShell
+                ? isLightTheme
+                  ? 'ex-transparency-backdrop-light'
+                  : 'ex-transparency-backdrop'
+                : ''
+            }`
       }
       style={
         inDesktop
@@ -1055,100 +1095,116 @@ export default function App() {
       <main
         data-theme={isLightTheme ? 'light' : 'dark'}
         data-box={layout.boxStyle || 'crisp'}
+        data-shading={cs.surfaceShading || 'matte'}
+        data-text-fx={cs.textEffect || 'none'}
+        data-nav={cs.navStyle || 'tint'}
+        data-press={cs.pressDepth || 'subtle'}
+        data-tabular={cs.tabularNumbers === false ? 'false' : 'true'}
+        data-scroll={cs.scrollbarStyle || 'thin'}
+        data-transparent={isTransparentShell ? 'true' : 'false'}
+        data-anim-paused={perfBudget.paused ? 'true' : 'false'}
+        data-low-power={!perfBudget.allowBlur ? 'true' : 'false'}
         className={`ex-theme-shell relative w-full overflow-hidden ${
           inDesktop ? 'min-h-screen shadow-none' : 'min-h-[650px]'
         }`}
         style={inDesktop ? {...shellStyle, maxWidth: '100%', boxShadow: 'none'} : shellStyle}
       >
-        {/* Scoped changeable background inside studio shell */}
-        <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden" aria-hidden="true">
-          {bgSrc && !bgFailed && (
-            <img
-              src={bgSrc}
-              alt=""
-              referrerPolicy="no-referrer"
-              onError={() => setBgFailed(true)}
-              style={config.bgBlurPx > 0 ? {filter: `blur(${config.bgBlurPx}px)`} : undefined}
-              className={`h-full w-full ${bgObjectFit} ${bgObjectPos} ${config.bgBlurPx > 0 ? 'scale-105' : ''}`}
-            />
-          )}
-          <div
-            className="absolute inset-0"
-            style={{
-              backgroundColor: isLightTheme
-                ? `rgba(255, 255, 255, ${config.scrimOpacity})`
-                : `rgba(10, 12, 16, ${config.scrimOpacity})`,
-            }}
-          />
-          {layout.customStyle.glowStrength > 0 && (
-            <div
-              className="absolute inset-x-0 top-0 h-56"
-              style={{
-                opacity: layout.customStyle.glowStrength,
-                background: 'radial-gradient(ellipse 80% 100% at 50% 0%, var(--ex-glow-color) 0%, transparent 72%)',
-              }}
-            />
-          )}
-        </div>
+        {/* Ultra-lightweight scoped backdrop stage: CSS drifts, GIFs, particle canvas, glow pulse, vignette, sticker */}
+        <AtmosphereLayer
+          cs={cs}
+          bgMode={config.bgMode}
+          bgImageDataUrl={config.bgImageDataUrl}
+          bgMediaUrl={config.bgMediaUrl}
+          bgAssetId={config.bgAssetId}
+          bgFit={config.bgFit}
+          bgPosition={config.bgPosition}
+          bgBlurPx={config.bgBlurPx}
+          scrimOpacity={config.scrimOpacity}
+          accentColor={layout.accentColor}
+          isLightTheme={isLightTheme}
+          budget={perfBudget}
+        />
 
-        {/* Studio Workspace Grid: Sidebar + Main Canvas */}
-        <div className="relative z-10 flex min-h-[650px] flex-col md:grid md:min-h-[650px] md:grid-cols-[232px_minmax(0,1fr)]">
-          {/* Desktop Sidebar Navigation */}
-          <aside className="ex-sidebar ex-divider-r hidden flex-col justify-between p-4 md:flex">
-            <div className="space-y-6">
-              {/* Brand Zone (single text element wordmark) */}
-              <div
-                data-tauri-drag-region={inDesktop ? true : undefined}
-                onMouseDown={
-                  inDesktop
-                    ? (e) => {
-                        if ((e.target as HTMLElement).closest('button, input, select')) return;
-                        void startNativeDrag();
-                      }
-                    : undefined
+        {/* Studio Workspace Grid: Sidebar (left/right) or Top Bar + Main Canvas */}
+        <div
+          className={
+            isTopBar
+              ? 'relative z-10 flex min-h-[650px] flex-col'
+              : 'relative z-10 flex min-h-[650px] flex-col md:grid md:min-h-[650px]'
+          }
+          style={
+            isTopBar
+              ? undefined
+              : {
+                  gridTemplateColumns: isRightRail
+                    ? 'minmax(0,1fr) var(--ex-sidebar-w, 232px)'
+                    : 'var(--ex-sidebar-w, 232px) minmax(0,1fr)',
                 }
-                className={`px-2 pt-1 ${inDesktop ? 'cursor-grab active:cursor-grabbing select-none' : ''}`}
-              >
-                <h1 className="ex-title truncate font-semibold tracking-tight select-none">
-                  {layout.appTitle}
-                </h1>
+          }
+        >
+          {/* Desktop Sidebar Navigation (hidden when layout is Top Bar) */}
+          {!isTopBar && (
+            <aside
+              className={`ex-sidebar hidden flex-col justify-between p-4 md:flex ${
+                isRightRail ? 'order-2 ex-divider-l' : 'ex-divider-r'
+              }`}
+            >
+              <div className="space-y-6">
+                {/* Brand Zone (single text element wordmark) */}
+                <div
+                  data-tauri-drag-region={inDesktop ? true : undefined}
+                  onMouseDown={
+                    inDesktop
+                      ? (e) => {
+                          if ((e.target as HTMLElement).closest('button, input, select')) return;
+                          void startNativeDrag();
+                        }
+                      : undefined
+                  }
+                  className={`px-2 pt-1 ${inDesktop ? 'cursor-grab active:cursor-grabbing select-none' : ''}`}
+                >
+                  <h1 className="ex-title ex-text-fx truncate font-semibold tracking-tight select-none">
+                    {renderBrandWordmark(layout.appTitle)}
+                  </h1>
+                </div>
+
+                {/* Primary Tool Navigation */}
+                <nav aria-label="Primary tools" className="space-y-1">
+                  {navItems.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = !studioOpen && activeView === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => selectView(item.id)}
+                        className={`ex-nav-item flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2.5 text-[12.5px] font-medium whitespace-nowrap ${
+                          isActive ? 'ex-nav-item-active' : ''
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2.5">
+                          {showNavIcons && (
+                            <Icon className="ex-nav-icon h-4 w-4 shrink-0" aria-hidden="true" />
+                          )}
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {item.meta && (
+                          <span className="shrink-0 font-mono text-[10.5px] text-emerald-400">
+                            {item.meta}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </nav>
               </div>
 
-              {/* Primary Tool Navigation */}
-              <nav aria-label="Primary tools" className="space-y-1">
-                {navItems.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = !studioOpen && activeView === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => selectView(item.id)}
-                      className={`ex-nav-item flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2.5 text-[12.5px] font-medium whitespace-nowrap ${
-                        isActive ? 'ex-nav-item-active' : ''
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-2.5">
-                        <Icon className="ex-nav-icon h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span className="truncate">{item.label}</span>
-                      </span>
-                      {item.meta && (
-                        <span className="shrink-0 font-mono text-[10.5px] text-emerald-400">
-                          {item.meta}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </nav>
-            </div>
-
-            {/* Sidebar Utility Footer */}
-            <div className="ex-divider-t space-y-2.5 pt-4">
-              <div className="space-y-1">
-                <div className="px-1 text-[10.5px] font-medium" style={{color: 'var(--ex-muted)'}}>
-                  Active profile
-                </div>
+              {/* Sidebar Utility Footer */}
+              <div className="ex-divider-t space-y-2.5 pt-4">
+                <div className="space-y-1">
+                  <div className="px-1 text-[10.5px] font-medium" style={{color: 'var(--ex-muted)'}}>
+                    Active profile
+                  </div>
                 <ProfileMenu
                   placement="sidebar"
                   profiles={store.profiles}
@@ -1164,27 +1220,30 @@ export default function App() {
                 />
               </div>
 
-              <button
-                type="button"
-                onClick={() => setStudioOpen((v) => !v)}
-                title={`Open Customize Studio (${layout.editHotkeyLabel})`}
-                className={`ex-nav-item flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2.5 text-[12px] font-medium whitespace-nowrap ${
-                  studioOpen ? 'ex-nav-item-active' : ''
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <SlidersHorizontal className="ex-nav-icon h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Customize</span>
-                </span>
-                <span className="font-mono text-[10px]" style={{color: 'var(--ex-muted)'}}>
-                  {layout.editHotkeyLabel}
-                </span>
-              </button>
-            </div>
-          </aside>
+                <button
+                  type="button"
+                  onClick={() => setStudioOpen((v) => !v)}
+                  title={`Open Customize Studio (${layout.editHotkeyLabel})`}
+                  className={`ex-nav-item flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2.5 text-[12px] font-medium whitespace-nowrap ${
+                    studioOpen ? 'ex-nav-item-active' : ''
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    {showNavIcons && (
+                      <SlidersHorizontal className="ex-nav-icon h-4 w-4 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>Customize</span>
+                  </span>
+                  <span className="font-mono text-[10px]" style={{color: 'var(--ex-muted)'}}>
+                    {layout.editHotkeyLabel}
+                  </span>
+                </button>
+              </div>
+            </aside>
+          )}
 
-          {/* Right Main Workspace Column */}
-          <div className="flex min-w-0 flex-1 flex-col">
+          {/* Main Workspace Column */}
+          <div className={`flex min-w-0 flex-1 flex-col ${!isTopBar && isRightRail ? 'order-1' : ''}`}>
             {/* Compact Top Header Bar (acts as drag bar in frameless Tauri window) */}
             <header
               data-tauri-drag-region={inDesktop ? true : undefined}
@@ -1196,26 +1255,37 @@ export default function App() {
                     }
                   : undefined
               }
-              className={`ex-divider-b flex items-center justify-between gap-4 px-5 py-3.5 md:px-6 ${
+              className={`ex-topbar ex-divider-b flex items-center justify-between gap-4 px-5 py-3.5 md:px-6 ${
                 inDesktop ? 'cursor-grab active:cursor-grabbing select-none' : ''
               }`}
             >
               <div className="min-w-0">
                 <div className="flex items-baseline gap-2.5">
-                  <span className="ex-title truncate font-semibold tracking-tight md:hidden">
-                    {layout.appTitle}
+                  <span
+                    className={`ex-title ex-text-fx truncate font-semibold tracking-tight ${
+                      isTopBar ? '' : 'md:hidden'
+                    }`}
+                  >
+                    {renderBrandWordmark(layout.appTitle)}
                   </span>
-                  <h2 className="ex-display truncate text-[15px] font-semibold tracking-tight" style={{color: 'var(--ex-title-text)'}}>
+                  <h2
+                    className={`ex-display truncate text-[15px] font-semibold tracking-tight ${
+                      isTopBar ? 'hidden sm:inline' : ''
+                    }`}
+                    style={{color: 'var(--ex-title-text)'}}
+                  >
                     {currentMeta.title}
                   </h2>
                 </div>
-                <p className="hidden truncate text-[11.5px] sm:block" style={{color: 'var(--ex-muted)'}}>
-                  {currentMeta.subtitle}
-                </p>
+                {showHeaderSubtitles && (
+                  <p className="hidden truncate text-[11.5px] sm:block" style={{color: 'var(--ex-muted)'}}>
+                    {currentMeta.subtitle}
+                  </p>
+                )}
               </div>
 
               <div className="flex shrink-0 items-center gap-2">
-                <div className="md:hidden">
+                <div className={isTopBar ? '' : 'md:hidden'}>
                   <ProfileMenu
                     placement="topbar"
                     profiles={store.profiles}
@@ -1236,9 +1306,12 @@ export default function App() {
                   onClick={() => setStudioOpen((v) => !v)}
                   title={`Open Customize Studio (${layout.editHotkeyLabel})`}
                   aria-label="Open Customize Studio"
-                  className="ex-btn-ghost flex h-8 w-8 shrink-0 items-center justify-center rounded-lg md:hidden"
+                  className={`flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium whitespace-nowrap ${
+                    studioOpen ? 'ex-nav-item-active' : 'ex-btn-ghost'
+                  } ${isTopBar ? '' : 'w-8 px-0 md:hidden'}`}
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" />
+                  {isTopBar && <span className="hidden sm:inline">Customize</span>}
                 </button>
 
                 <button
@@ -1286,30 +1359,39 @@ export default function App() {
               </div>
             </header>
 
-            {/* Mobile / Narrow-Viewport Horizontal Nav */}
+            {/* Horizontal Nav (always shown in Top Bar mode, or on narrow screens) */}
             <nav
-              aria-label="Primary tools mobile"
-              className="ex-divider-b flex gap-1 overflow-x-auto px-4 py-2 md:hidden"
+              aria-label="Primary tools horizontal"
+              className={`ex-divider-b flex gap-1 overflow-x-auto px-4 py-2 md:px-6 ${
+                isTopBar ? '' : 'md:hidden'
+              }`}
             >
               {navItems.map((item) => {
+                const Icon = item.icon;
                 const isActive = !studioOpen && activeView === item.id;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => selectView(item.id)}
-                    className={`h-8 shrink-0 rounded-lg px-3 text-[11.5px] font-medium whitespace-nowrap transition-colors ${
+                    className={`flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-3 text-[11.5px] font-medium whitespace-nowrap transition-colors ${
                       isActive ? 'ex-nav-item-active' : 'ex-nav-item'
                     }`}
                   >
-                    {item.label}
+                    {showNavIcons && (
+                      <Icon className="ex-nav-icon h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>{item.label}</span>
+                    {item.meta && (
+                      <span className="font-mono text-[10px] text-emerald-400">{item.meta}</span>
+                    )}
                   </button>
                 );
               })}
             </nav>
 
             {/* Main Scrollable Content Canvas */}
-            <div className="ex-scroll flex-1 overflow-y-auto p-5 md:p-6">
+            <div className="ex-scroll ex-contain-panel flex-1 overflow-y-auto p-5 md:p-6">
               {storageNote && (
                 <p className="mb-4 text-[11.5px] leading-snug text-amber-200">{storageNote}</p>
               )}
@@ -1318,6 +1400,7 @@ export default function App() {
                 <CustomizeStudio
                   config={config}
                   profileName={activeProfile.name}
+                  budget={perfBudget}
                   onPatch={patch}
                   onPatchLayout={patchLayout}
                   onPatchCustomStyle={patchCustomStyle}
