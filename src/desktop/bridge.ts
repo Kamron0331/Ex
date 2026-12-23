@@ -185,12 +185,23 @@ export async function launchNativeAhk(
   });
 }
 
-export async function updateNativeAhkDockRect(rect: {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}): Promise<void> {
+export interface AhkClipRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export async function updateNativeAhkDockRect(
+  rect: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  },
+  clipRect?: AhkClipRect | null,
+  visible?: boolean
+): Promise<void> {
   if (!isDesktopApp()) return;
   try {
     await tauriInvoke('move_ahk_dock', {
@@ -198,7 +209,21 @@ export async function updateNativeAhkDockRect(rect: {
       y: Math.round(rect.y),
       width: Math.max(100, Math.round(rect.width)),
       height: Math.max(80, Math.round(rect.height)),
+      clipLeft: clipRect ? Math.round(clipRect.left) : null,
+      clipTop: clipRect ? Math.round(clipRect.top) : null,
+      clipRight: clipRect ? Math.round(clipRect.right) : null,
+      clipBottom: clipRect ? Math.round(clipRect.bottom) : null,
+      visible: typeof visible === 'boolean' ? visible : null,
     });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function setNativeAhkDockVisible(visible: boolean): Promise<void> {
+  if (!isDesktopApp()) return;
+  try {
+    await tauriInvoke('set_ahk_dock_visible', {visible});
   } catch {
     // Ignore
   }

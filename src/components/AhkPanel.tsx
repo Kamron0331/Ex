@@ -13,7 +13,17 @@ import {
   RotateCw,
   Square,
 } from 'lucide-react';
-import {ChangeEvent, MutableRefObject, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState} from 'react';
+import {
+  ChangeEvent,
+  MutableRefObject,
+  RefObject,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   AHK_SAMPLES,
   AhkActionKind,
@@ -21,20 +31,24 @@ import {
   parseAhkScript,
 } from '../data/ahkParser';
 import {
+  AhkClipRect,
   isDesktopApp,
   launchNativeAhk,
   pollNativeAhk,
+  setNativeAhkDockVisible,
   setNativeAhkDocked,
   stopNativeAhk,
   updateNativeAhkDockRect,
 } from '../desktop/bridge';
 import {generateAhkScript, triggerFileDownload} from '../generators/windowsGenerators';
 import {DEFAULT_WATCHDOG_CONFIG, SpammerConfig, WatchdogConfig} from '../types/spammer';
+import {playChime} from '../utils/chime';
 import {
   DiscordEmbedField,
   formatSessionDuration,
   sendDiscordWebhook,
 } from '../utils/discordWebhook';
+import {MacroBuilder, SnippetShelf} from './MacroBuilder';
 import {WatchdogLogEntry, WatchdogLogLevel, WatchdogRuntimeSnapshot} from './WatchdogTab';
 
 export interface AhkWatchdogActions {
@@ -50,8 +64,10 @@ export interface NativeMonitorFrame {
 
 interface AhkPanelProps {
   config: SpammerConfig;
+  profileName?: string;
   scriptName?: string;
   isActive?: boolean;
+  scrollContainerRef?: RefObject<HTMLDivElement | null>;
   onScriptNameChange?: (name: string) => void;
   onPatch: (patch: Partial<SpammerConfig>) => void;
   onExpandedChange?: (expanded: boolean) => void;
@@ -97,8 +113,10 @@ function fitNativeCssSize(physW: number, physH: number): {width: number; height:
 
 export function AhkPanel({
   config,
+  profileName,
   scriptName,
   isActive = true,
+  scrollContainerRef,
   onScriptNameChange,
   onPatch,
   onExpandedChange,
@@ -110,11 +128,13 @@ export function AhkPanel({
   const inDesktop = isDesktopApp();
   const fileRef = useRef<HTMLInputElement>(null);
   const monitorGlassRef = useRef<HTMLDivElement>(null);
+  const bezelScrollRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<number | null>(null);
   const noteTimerRef = useRef<number | null>(null);
   const cooldownTimerRef = useRef<number | null>(null);
   const logIdRef = useRef(1);
 
+  const [ahkView, setAhkView] = useState<'script' | 'macro'>('script');
   const [detailsOpen, setDetailsOpen] = useState(true);
   const [detailsTab, setDetailsTab] = useState<DetailsTab>('code');
   const [docked, setDocked] = useState(true);
@@ -147,6 +167,8 @@ export function AhkPanel({
   const watchdogRef = useRef(watchdog);
   const configRef = useRef(config);
   const displayTitleRef = useRef(displayTitle);
+  const profileNameRef = useRef(profileName || 'Default');
+  profileNameRef.current = profileName || 'Default';
   const intentionalStopRef = useRef(true);
   const sessionStartMsRef = useRef<number | null>(null);
   const restartCountRef = useRef(0);
@@ -209,7 +231,15 @@ export function AhkPanel({
 
   // Tell App.tsx to auto-size the outer shell and OS window tightly around the real AHK window
   useEffect(() => {
-    if (isActive && inDesktop && docked && simState !== 'idle' && nativeHasWindow && nativeSize) {
+    if (
+      isActive &&
+      ahkView === 'script' &&
+      inDesktop &&
+      docked &&
+      simState !== 'idle' &&
+      nativeHasWindow &&
+      nativeSize
+    ) {
       onNativeFrameChange?.({
         width: nativeSize.width,
         height: nativeSize.height,
@@ -218,7 +248,17 @@ export function AhkPanel({
     } else {
       onNativeFrameChange?.(null);
     }
-  }, [isActive, inDesktop, docked, simState, nativeHasWindow, nativeSize, detailsOpen, onNativeFrameChange]);
+  }, [
+    isActive,
+    ahkView,
+    inDesktop,
+    docked,
+    simState,
+    nativeHasWindow,
+    nativeSize,
+    detailsOpen,
+    onNativeFrameChange,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -429,6 +469,7 @@ export function AhkPanel({
         const msg = `Stopped — max restarts reached (${restartCountRef.current}/${wd.maxRestarts})`;
         setStatusNote(msg);
         appendLog('error', msg);
+        if (wd.soundAlert) playChime('stop');
         if (wd.alertOnMaxRestarts) {
           void sendAlert(
             'Watchdog stopped (max restarts)',
@@ -439,6 +480,8 @@ export function AhkPanel({
         }
         return;
       }
+
+      if (wd.soundAlert) playChime('warn');
 
       if (wd.alertOnCrash) {
         void sendAlert(
@@ -598,8 +641,17 @@ export function AhkPanel({
           `${displayTitleRef.current} is still running smoothly.`,
           DISCORD_COLORS.info,
           [
+            {name: 'Profile', value: profileNameRef.current || 'Default', inline: true},
             {name: 'Session uptime', value: getCurrentUptimeText(), inline: true},
             {name: 'Restarts', value: `${restartCountRef.current}`, inline: true},
+            {
+              name: 'Stop timer',
+              value:
+                (configRef.current.stopAfterMins ?? 0) > 0
+                  ? `${configRef.current.stopAfterMins}m`
+                  : 'Off',
+              inline: true,
+            },
           ]
         );
       }
@@ -607,32 +659,126 @@ export function AhkPanel({
     return () => window.clearInterval(id);
   }, [inDesktop, simState, watchdog.enabled, watchdog.heartbeatMins, sendAlert, getCurrentUptimeText]);
 
-  // Keep the embedded real Win32 AHK HWND locked 1:1 to the viewport frame (deduplicated)
+  const dockVisibleNow = Boolean(
+    isActive &&
+      ahkView === 'script' &&
+      inDesktop &&
+      docked &&
+      simState !== 'idle' &&
+      nativeHasWindow
+  );
+
+  // Immediately hide/restore the native docked AHK window when switching tabs, Customize, Macro Builder, or Mini HUD
   useEffect(() => {
-    if (!isActive || !inDesktop || !docked || simState === 'idle' || !nativeHasWindow) return;
+    if (!inDesktop || simState === 'idle' || !docked) return;
+    void setNativeAhkDockVisible(dockVisibleNow);
+  }, [inDesktop, simState, docked, dockVisibleNow]);
+
+  // Keep the embedded real Win32 AHK HWND locked 1:1 to the monitor frame and clipped to the scrollable viewport
+  useEffect(() => {
+    if (!dockVisibleNow) return;
     let lastKey = '';
+    let rafId: number | null = null;
+
     const syncRect = () => {
-      const next = getDockRect();
-      const key = `${next.x},${next.y},${next.width},${next.height}`;
+      const el = monitorGlassRef.current;
+      if (!el) return;
+      const dpr = window.devicePixelRatio || 1;
+      const mr = el.getBoundingClientRect();
+      const rect = {
+        x: Math.round(mr.left * dpr),
+        y: Math.round(mr.top * dpr),
+        width: Math.max(120, Math.round(mr.width * dpr)),
+        height: Math.max(90, Math.round(mr.height * dpr)),
+      };
+
+      let clipRect: AhkClipRect | null = null;
+      let visible = true;
+      let visLeft = mr.left;
+      let visTop = mr.top;
+      let visRight = mr.right;
+      let visBottom = mr.bottom;
+      const vp = scrollContainerRef?.current;
+      const hvp = bezelScrollRef.current;
+      if (vp) {
+        const vr = vp.getBoundingClientRect();
+        visLeft = Math.max(visLeft, vr.left);
+        visTop = Math.max(visTop, vr.top);
+        visRight = Math.min(visRight, vr.right);
+        visBottom = Math.min(visBottom, vr.bottom);
+      }
+      if (hvp) {
+        const hr = hvp.getBoundingClientRect();
+        visLeft = Math.max(visLeft, hr.left);
+        visTop = Math.max(visTop, hr.top);
+        visRight = Math.min(visRight, hr.right);
+        visBottom = Math.min(visBottom, hr.bottom);
+      }
+      if (vp || hvp) {
+        if (visRight <= visLeft + 2 || visBottom <= visTop + 2) {
+          visible = false;
+          clipRect = {left: 0, top: 0, right: 0, bottom: 0};
+        } else {
+          const isFullyInside =
+            visLeft <= mr.left + 0.5 &&
+            visTop <= mr.top + 0.5 &&
+            visRight >= mr.right - 0.5 &&
+            visBottom >= mr.bottom - 0.5;
+          clipRect = isFullyInside
+            ? null
+            : {
+                left: Math.max(0, Math.round((visLeft - mr.left) * dpr)),
+                top: Math.max(0, Math.round((visTop - mr.top) * dpr)),
+                right: Math.min(rect.width, Math.round((visRight - mr.left) * dpr)),
+                bottom: Math.min(rect.height, Math.round((visBottom - mr.top) * dpr)),
+              };
+        }
+      }
+
+      const clipKey = clipRect
+        ? `${clipRect.left},${clipRect.top},${clipRect.right},${clipRect.bottom}`
+        : 'none';
+      const key = `${rect.x},${rect.y},${rect.width},${rect.height}|${clipKey}|${visible ? 1 : 0}`;
       if (key === lastKey) return;
       lastKey = key;
-      void updateNativeAhkDockRect(next);
+      void updateNativeAhkDockRect(rect, clipRect, visible);
     };
-    const raf = window.requestAnimationFrame(syncRect);
+
+    const scheduleSync = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        syncRect();
+      });
+    };
+
+    scheduleSync();
     const t1 = window.setTimeout(syncRect, 60);
     const t2 = window.setTimeout(syncRect, 180);
+
     const el = monitorGlassRef.current;
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncRect) : null;
+    const vp = scrollContainerRef?.current ?? null;
+    const hvp = bezelScrollRef.current;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
     if (el && ro) ro.observe(el);
-    window.addEventListener('resize', syncRect);
+    if (vp && ro) ro.observe(vp);
+    if (hvp && ro) ro.observe(hvp);
+    if (vp) vp.addEventListener('scroll', scheduleSync, {passive: true});
+    if (hvp) hvp.addEventListener('scroll', scheduleSync, {passive: true});
+    window.addEventListener('scroll', scheduleSync, {passive: true, capture: true});
+    window.addEventListener('resize', scheduleSync);
+
     return () => {
-      window.cancelAnimationFrame(raf);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       window.clearTimeout(t1);
       window.clearTimeout(t2);
       ro?.disconnect();
-      window.removeEventListener('resize', syncRect);
+      if (vp) vp.removeEventListener('scroll', scheduleSync);
+      if (hvp) hvp.removeEventListener('scroll', scheduleSync);
+      window.removeEventListener('scroll', scheduleSync, true);
+      window.removeEventListener('resize', scheduleSync);
     };
-  }, [isActive, inDesktop, docked, simState, nativeHasWindow, nativeSize, detailsOpen, getDockRect]);
+  }, [dockVisibleNow, nativeSize, detailsOpen, scrollContainerRef]);
 
   const setDockedMode = useCallback(
     (next: boolean) => {
@@ -859,49 +1005,74 @@ export function AhkPanel({
     <div className="space-y-3 text-xs">
       {/* Top bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <select
-            value=""
-            onChange={(e) => {
-              const s = AHK_SAMPLES.find((item) => item.id === e.target.value);
-              if (!s) return;
-              markIntentionalStop();
-              if (inDesktop) void stopNativeAhk();
-              resetNativeState(false);
-              setDocked(true);
-              onPatch({ahkScript: s.code});
-              onScriptNameChange?.(`${s.label}.ahk`);
-              setDetailsOpen(false);
-              flashNote(`Loaded ${s.label}`, 2000);
-            }}
-            aria-label="Pick a sample macro"
-            className="ex-field ex-select h-8 rounded-xl px-2.5 text-[11px] text-zinc-200 outline-none"
-          >
-            <option value="" className="ex-option-dark">
-              Samples
-            </option>
-            {AHK_SAMPLES.map((s) => (
-              <option key={s.id} value={s.id} className="ex-option-dark">
-                {s.label}
-              </option>
-            ))}
-          </select>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="ex-seg-track inline-grid grid-cols-2 gap-0.5 rounded-lg p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setAhkView('script')}
+              className={`h-7 rounded-md px-2.5 font-medium transition-colors whitespace-nowrap ${
+                ahkView === 'script' ? 'ex-seg-active' : 'ex-muted-btn'
+              }`}
+            >
+              Script
+            </button>
+            <button
+              type="button"
+              onClick={() => setAhkView('macro')}
+              className={`h-7 rounded-md px-2.5 font-medium transition-colors whitespace-nowrap ${
+                ahkView === 'macro' ? 'ex-seg-active' : 'ex-muted-btn'
+              }`}
+            >
+              Macro Builder
+            </button>
+          </div>
 
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".ahk,.txt"
-            onChange={handleLoadFile}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => fileRef.current?.click()}
-            className="ex-btn-ghost flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-[11px] font-medium text-zinc-200 whitespace-nowrap shrink-0"
-          >
-            <FolderOpen className="h-3.5 w-3.5 text-[var(--ex-accent)]" aria-hidden="true" />
-            Open file
-          </button>
+          {ahkView === 'script' && (
+            <div className="flex min-w-0 items-center gap-1.5">
+              <select
+                value=""
+                onChange={(e) => {
+                  const s = AHK_SAMPLES.find((item) => item.id === e.target.value);
+                  if (!s) return;
+                  markIntentionalStop();
+                  if (inDesktop) void stopNativeAhk();
+                  resetNativeState(false);
+                  setDocked(true);
+                  onPatch({ahkScript: s.code});
+                  onScriptNameChange?.(`${s.label}.ahk`);
+                  setDetailsOpen(false);
+                  flashNote(`Loaded ${s.label}`, 2000);
+                }}
+                aria-label="Pick a sample macro"
+                className="ex-field ex-select h-8 rounded-xl px-2.5 text-[11px] text-zinc-200 outline-none"
+              >
+                <option value="" className="ex-option-dark">
+                  Samples
+                </option>
+                {AHK_SAMPLES.map((s) => (
+                  <option key={s.id} value={s.id} className="ex-option-dark">
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".ahk,.txt"
+                onChange={handleLoadFile}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                className="ex-btn-ghost flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-[11px] font-medium text-zinc-200 whitespace-nowrap shrink-0"
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-[var(--ex-accent)]" aria-hidden="true" />
+                Open file
+              </button>
+            </div>
+          )}
 
           {statusNote && (
             <span className="hidden max-w-[240px] truncate text-[10.5px] text-zinc-400 sm:inline">
@@ -910,55 +1081,78 @@ export function AhkPanel({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setDockedMode(!docked)}
-            disabled={simState === 'idle'}
-            className="ex-btn-ghost flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-[11px] font-medium text-zinc-200 whitespace-nowrap disabled:opacity-40"
-          >
-            {docked ? (
-              <>
-                <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                Pop out
-              </>
-            ) : (
-              <>
-                <MonitorUp className="h-3 w-3 text-[var(--ex-accent)]" aria-hidden="true" />
-                Dock in monitor
-              </>
-            )}
-          </button>
+        {ahkView === 'script' && (
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setDockedMode(!docked)}
+              disabled={simState === 'idle'}
+              className="ex-btn-ghost flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-[11px] font-medium text-zinc-200 whitespace-nowrap disabled:opacity-40"
+            >
+              {docked ? (
+                <>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  Pop out
+                </>
+              ) : (
+                <>
+                  <MonitorUp className="h-3 w-3 text-[var(--ex-accent)]" aria-hidden="true" />
+                  Dock in monitor
+                </>
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setDetailsOpen((o) => !o)}
-            aria-expanded={detailsOpen}
-            className={`flex h-8 items-center gap-1 rounded-xl px-2.5 text-[11px] font-medium transition-all whitespace-nowrap ${
-              detailsOpen ? 'ex-seg-active' : 'ex-btn-ghost text-zinc-200'
-            }`}
-          >
-            Details
-            <ChevronDown className={`h-3 w-3 transition-transform ${detailsOpen ? 'rotate-180' : ''}`} />
-          </button>
+            <button
+              type="button"
+              onClick={() => setDetailsOpen((o) => !o)}
+              aria-expanded={detailsOpen}
+              className={`flex h-8 items-center gap-1 rounded-xl px-2.5 text-[11px] font-medium transition-all whitespace-nowrap ${
+                detailsOpen ? 'ex-seg-active' : 'ex-btn-ghost text-zinc-200'
+              }`}
+            >
+              Details
+              <ChevronDown className={`h-3 w-3 transition-transform ${detailsOpen ? 'rotate-180' : ''}`} />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => triggerFileDownload(scriptName || 'script.ahk', config.ahkScript)}
-            title="Export .ahk file"
-            aria-label="Export .ahk file"
-            className="ex-btn-ghost flex h-8 w-8 items-center justify-center rounded-xl text-zinc-200"
-          >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => triggerFileDownload(scriptName || 'script.ahk', config.ahkScript)}
+              title="Export .ahk file"
+              aria-label="Export .ahk file"
+              className="ex-btn-ghost flex h-8 w-8 items-center justify-center rounded-xl text-zinc-200"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </div>
 
+      {ahkView === 'macro' && (
+        <MacroBuilder
+          config={config}
+          onPatch={onPatch}
+          onExportToScript={(code, name) => {
+            markIntentionalStop();
+            if (inDesktop) void stopNativeAhk();
+            resetNativeState(false);
+            setDocked(true);
+            onPatch({ahkScript: code});
+            onScriptNameChange?.(name);
+            setAhkView('script');
+            setDetailsOpen(true);
+            setDetailsTab('code');
+            flashNote('Macro exported to AHK script', 2400);
+          }}
+        />
+      )}
+
+      {/* Script monitor & editor workspace (kept mounted so native dock/watchdog refs remain active) */}
+      <div className={ahkView === 'script' ? 'space-y-3' : 'hidden'}>
       {/* Clean native viewport frame — wraps tightly around the real AutoHotkey window */}
-      <div className="flex flex-col items-center">
+      <div ref={bezelScrollRef} className="ex-scroll w-full overflow-x-auto pb-1">
         <div
-          className="ex-monitor-bezel overflow-hidden rounded-[10px]"
-          style={isNativeFitted && nativeSize ? {width: `${nativeSize.width + 2}px`, maxWidth: '100%'} : {width: '100%'}}
+          className="ex-monitor-bezel mx-auto overflow-hidden rounded-[10px]"
+          style={isNativeFitted && nativeSize ? {width: `${nativeSize.width + 2}px`} : {width: '100%'}}
         >
           <div className="flex h-7 items-center justify-between gap-2 bg-[#141417] px-2.5">
             <div className="flex min-w-0 items-center gap-2">
@@ -991,12 +1185,12 @@ export function AhkPanel({
 
           <div
             ref={monitorGlassRef}
-            className={`ex-monitor-screen relative mx-auto flex items-center justify-center overflow-hidden ${
+            className={`ex-monitor-screen relative mx-auto flex shrink-0 items-center justify-center overflow-hidden ${
               isNativeFitted ? '' : 'h-[300px] w-full'
             }`}
             style={
               isNativeFitted && nativeSize
-                ? {width: `${nativeSize.width}px`, height: `${nativeSize.height}px`, maxWidth: '100%'}
+                ? {width: `${nativeSize.width}px`, height: `${nativeSize.height}px`}
                 : undefined
             }
           >
@@ -1238,6 +1432,25 @@ export function AhkPanel({
           )}
         </div>
       )}
+
+      <div className="border-t pt-4" style={{borderColor: 'var(--ex-divider)'}}>
+        <SnippetShelf
+          currentCode={config.ahkScript}
+          onLoadSnippet={(snip) => {
+            markIntentionalStop();
+            if (inDesktop) void stopNativeAhk();
+            resetNativeState(false);
+            setDocked(true);
+            onPatch({ahkScript: snip.code});
+            onScriptNameChange?.(`${snip.name}.ahk`);
+            setAhkView('script');
+            setDetailsOpen(true);
+            setDetailsTab('code');
+            flashNote(`Loaded ${snip.name}`, 2000);
+          }}
+        />
+      </div>
+      </div>
     </div>
   );
 }

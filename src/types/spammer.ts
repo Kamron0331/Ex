@@ -14,6 +14,16 @@ export type TabId = 'clicker' | 'keys';
 export type ClickerSectionId = 'interval' | 'mouse' | 'repeat' | 'cursor' | 'api';
 export type KeySectionId = 'mode' | 'input' | 'modifiers' | 'timing';
 export type DensityMode = 'compact' | 'normal' | 'roomy';
+export type AntiAfkKey = 'space' | 'w-tap' | 'jump-combo';
+export type MacroStepKind = 'click' | 'key' | 'text' | 'wait';
+
+export interface MacroStep {
+  id: string;
+  kind: MacroStepKind;
+  value: string;
+  detail?: string;
+  delayMs: number;
+}
 export type BoxStyle = 'soft' | 'pill' | 'crisp' | 'tactile' | 'cut' | 'squircle' | 'wire' | 'brutal';
 export type SurfaceShading = 'matte' | 'top-lit' | 'recessed' | 'rim' | 'gloss' | 'duotone';
 export type TextEffectMode = 'none' | 'rainbow' | 'glitch' | 'fade' | 'shimmer' | 'neon';
@@ -1576,6 +1586,7 @@ export interface WatchdogConfig {
   alertOnMaxRestarts: boolean;
   alertOnManual: boolean;
   heartbeatMins: 0 | 30 | 60 | 120;
+  soundAlert?: boolean;
 }
 
 export const DEFAULT_WATCHDOG_CONFIG: WatchdogConfig = {
@@ -1591,6 +1602,7 @@ export const DEFAULT_WATCHDOG_CONFIG: WatchdogConfig = {
   alertOnMaxRestarts: true,
   alertOnManual: false,
   heartbeatMins: 0,
+  soundAlert: false,
 };
 
 export interface SpammerConfig {
@@ -1652,6 +1664,17 @@ export interface SpammerConfig {
   // AFK Crash Watchdog
   watchdog?: WatchdogConfig;
 
+  // Timing safety, Anti-AFK & overnight stop timer
+  jitterPct?: number;
+  antiAfkEnabled?: boolean;
+  antiAfkIntervalMins?: number;
+  antiAfkKey?: AntiAfkKey;
+  stopAfterMins?: number;
+
+  // Visual Macro Builder
+  macroSteps?: MacroStep[];
+  macroLoops?: number;
+
   // Full UI customization
   uiLayout: UiLayoutConfig;
 }
@@ -1702,6 +1725,13 @@ export const DEFAULT_CONFIG: SpammerConfig = {
   ahkExePath: '',
   ahkScriptPath: '',
   watchdog: DEFAULT_WATCHDOG_CONFIG,
+  jitterPct: 0,
+  antiAfkEnabled: false,
+  antiAfkIntervalMins: 12,
+  antiAfkKey: 'space',
+  stopAfterMins: 0,
+  macroSteps: [],
+  macroLoops: 0,
   uiLayout: DEFAULT_UI_LAYOUT,
 };
 

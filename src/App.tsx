@@ -1,6 +1,7 @@
 import {
   FileCode2,
   Keyboard,
+  Minimize2,
   Minus,
   MousePointerClick,
   Pin,
@@ -15,7 +16,9 @@ import {AtmosphereLayer} from './components/AtmosphereLayer';
 import {CustomizeStudio} from './components/CustomizeStudio';
 import {KeyCaptureControl} from './components/KeyCaptureControl';
 import {LiveTesterPanel} from './components/LiveTesterPanel';
+import {MiniHudBar} from './components/MiniHudBar';
 import {ProfileMenu} from './components/ProfileMenu';
+import {TimingSafetyPanel} from './components/TimingSafetyPanel';
 import {WatchdogLogEntry, WatchdogRuntimeSnapshot, WatchdogTab} from './components/WatchdogTab';
 import {findPresetByVk, formatVkHex, mapKeyboardEventToVk, parseVkInput} from './data/keys';
 import {
@@ -59,6 +62,7 @@ import {
 } from './types/spammer';
 import {resolveThemeTokens} from './utils/colorMath';
 import {deleteMediaAsset} from './utils/mediaStore';
+import {useLiveRunner} from './utils/useLiveRunner';
 import {usePerfBudget} from './utils/usePerfBudget';
 
 type WorkspaceView = TabId | 'ahk' | 'watchdog';
@@ -79,6 +83,7 @@ export default function App() {
   const [store, setStore] = useState<ProfileStore>(loadProfileStore);
   const [activeView, setActiveView] = useState<WorkspaceView>('clicker');
   const [studioOpen, setStudioOpen] = useState(false);
+  const [miniMode, setMiniMode] = useState(false);
   const [ahkNativeFrame, setAhkNativeFrame] = useState<NativeMonitorFrame | null>(null);
   const [ahkScriptName, setAhkScriptName] = useState('');
   const [storageNote, setStorageNote] = useState('');
@@ -87,11 +92,13 @@ export default function App() {
   const [watchdogRuntime, setWatchdogRuntime] = useState<WatchdogRuntimeSnapshot>(DEFAULT_WATCHDOG_RUNTIME);
   const [watchdogLogs, setWatchdogLogs] = useState<WatchdogLogEntry[]>([]);
   const watchdogActionsRef = useRef<AhkWatchdogActions | null>(null);
+  const scrollViewportRef = useRef<HTMLDivElement>(null);
   const inDesktop = isDesktopApp();
 
   const ahkOpen = activeView === 'ahk';
   const activeProfile = store.profiles.find((p) => p.id === store.activeId) || store.profiles[0];
   const config = activeProfile.config;
+  const runner = useLiveRunner(config);
   const layout = config.uiLayout;
   const cs = layout.customStyle;
   const perfBudget = usePerfBudget(
@@ -881,7 +888,11 @@ export default function App() {
           </section>
         </div>
 
-        <LiveTesterPanel config={config} />
+        <section className="ex-panel-surface p-5">
+          <TimingSafetyPanel config={config} onPatch={patch} />
+        </section>
+
+        <LiveTesterPanel config={config} runner={runner} />
       </div>
     );
   };
@@ -991,7 +1002,11 @@ export default function App() {
           </section>
         </div>
 
-        <LiveTesterPanel config={config} />
+        <section className="ex-panel-surface p-5">
+          <TimingSafetyPanel config={config} onPatch={patch} />
+        </section>
+
+        <LiveTesterPanel config={config} runner={runner} />
       </div>
     );
   };
@@ -1104,10 +1119,22 @@ export default function App() {
         data-transparent={isTransparentShell ? 'true' : 'false'}
         data-anim-paused={perfBudget.paused ? 'true' : 'false'}
         data-low-power={!perfBudget.allowBlur ? 'true' : 'false'}
-        className={`ex-theme-shell relative w-full overflow-hidden ${
-          inDesktop ? 'min-h-screen shadow-none' : 'min-h-[650px]'
+        className={`ex-theme-shell relative flex w-full flex-col overflow-hidden ${
+          inDesktop
+            ? miniMode
+              ? 'h-auto min-h-0 shadow-none'
+              : 'h-screen min-h-0 shadow-none'
+            : miniMode
+              ? 'h-auto min-h-0'
+              : 'h-[min(860px,calc(100vh-2rem))] min-h-[540px] md:h-[min(860px,calc(100vh-3rem))]'
         }`}
-        style={inDesktop ? {...shellStyle, maxWidth: '100%', boxShadow: 'none'} : shellStyle}
+        style={
+          miniMode
+            ? {...shellStyle, maxWidth: inDesktop ? '100%' : '580px', ...(inDesktop ? {boxShadow: 'none'} : {})}
+            : inDesktop
+              ? {...shellStyle, maxWidth: '100%', boxShadow: 'none'}
+              : shellStyle
+        }
       >
         {/* Ultra-lightweight scoped backdrop stage: CSS drifts, GIFs, particle canvas, glow pulse, vignette, sticker */}
         <AtmosphereLayer
@@ -1125,15 +1152,28 @@ export default function App() {
           budget={perfBudget}
         />
 
-        {/* Studio Workspace Grid: Sidebar (left/right) or Top Bar + Main Canvas */}
+        {miniMode && (
+          <MiniHudBar
+            title={layout.appTitle || 'ExpieTask'}
+            profileName={activeProfile.name}
+            config={config}
+            runner={runner}
+            watchdogEnabled={watchdog.enabled}
+            onExpand={() => setMiniMode(false)}
+          />
+        )}
+
+        {/* Studio Workspace Grid: Sidebar (left/right) or Top Bar + Main Canvas (hidden when in Mini mode so AhkPanel & Watchdog stay alive) */}
         <div
           className={
-            isTopBar
-              ? 'relative z-10 flex min-h-[650px] flex-col'
-              : 'relative z-10 flex min-h-[650px] flex-col md:grid md:min-h-[650px]'
+            miniMode
+              ? 'hidden'
+              : isTopBar
+                ? 'relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden'
+                : 'relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden md:grid'
           }
           style={
-            isTopBar
+            miniMode || isTopBar
               ? undefined
               : {
                   gridTemplateColumns: isRightRail
@@ -1145,7 +1185,7 @@ export default function App() {
           {/* Desktop Sidebar Navigation (hidden when layout is Top Bar) */}
           {!isTopBar && (
             <aside
-              className={`ex-sidebar hidden flex-col justify-between p-4 md:flex ${
+              className={`ex-sidebar ex-scroll hidden min-h-0 flex-col justify-between overflow-y-auto p-4 md:flex ${
                 isRightRail ? 'order-2 ex-divider-l' : 'ex-divider-r'
               }`}
             >
@@ -1243,7 +1283,11 @@ export default function App() {
           )}
 
           {/* Main Workspace Column */}
-          <div className={`flex min-w-0 flex-1 flex-col ${!isTopBar && isRightRail ? 'order-1' : ''}`}>
+          <div
+            className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${
+              !isTopBar && isRightRail ? 'order-1' : ''
+            }`}
+          >
             {/* Compact Top Header Bar (acts as drag bar in frameless Tauri window) */}
             <header
               data-tauri-drag-region={inDesktop ? true : undefined}
@@ -1312,6 +1356,17 @@ export default function App() {
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" />
                   {isTopBar && <span className="hidden sm:inline">Customize</span>}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMiniMode(true)}
+                  title="Collapse to compact Mini HUD overlay"
+                  aria-label="Open Mini HUD"
+                  className="ex-btn-ghost flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">Mini</span>
                 </button>
 
                 <button
@@ -1391,7 +1446,10 @@ export default function App() {
             </nav>
 
             {/* Main Scrollable Content Canvas */}
-            <div className="ex-scroll ex-contain-panel flex-1 overflow-y-auto p-5 md:p-6">
+            <div
+              ref={scrollViewportRef}
+              className="ex-scroll ex-contain-panel min-h-0 flex-1 overflow-y-auto overscroll-contain p-5 pb-8 md:p-6 md:pb-8"
+            >
               {storageNote && (
                 <p className="mb-4 text-[11.5px] leading-snug text-amber-200">{storageNote}</p>
               )}
@@ -1430,8 +1488,10 @@ export default function App() {
               <div className={!studioOpen && activeView === 'ahk' ? 'block' : 'hidden'}>
                 <AhkPanel
                   config={config}
+                  profileName={activeProfile.name}
                   scriptName={ahkScriptName}
-                  isActive={!studioOpen && activeView === 'ahk'}
+                  isActive={!studioOpen && !miniMode && activeView === 'ahk'}
+                  scrollContainerRef={scrollViewportRef}
                   onScriptNameChange={setAhkScriptName}
                   onPatch={patch}
                   onNativeFrameChange={setAhkNativeFrame}

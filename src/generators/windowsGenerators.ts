@@ -2875,6 +2875,16 @@ export function generateAhkScript(c: SpammerConfig): string {
   const hot = vkToAhkKey(c.hotkeyVk, c.hotkeyLabel);
   const kill = vkToAhkKey(c.killVk, c.killLabel);
   const iv = Math.max(0, totalIntervalMs(c));
+  const jitter = Math.max(0, Math.min(50, c.jitterPct ?? 0));
+  const stopMins = Math.max(0, Math.min(1440, c.stopAfterMins ?? 0));
+  const afkOn = Boolean(c.antiAfkEnabled);
+  const afkMs = Math.max(1, c.antiAfkIntervalMins ?? 12) * 60_000;
+  const afkBody =
+    c.antiAfkKey === 'w-tap'
+      ? `    Send("{w down}")\n    Sleep(90)\n    Send("{w up}")`
+      : c.antiAfkKey === 'jump-combo'
+        ? `    Send("{Space down}")\n    Sleep(75)\n    Send("{Space up}")\n    Sleep(60)\n    Send("{Right down}")\n    Sleep(110)\n    Send("{Right up}")`
+        : `    Send("{Space down}")\n    Sleep(80)\n    Send("{Space up}")`;
   const btnAhk = c.mouseButton === 'right' ? 'Right' : c.mouseButton === 'middle' ? 'Middle' : c.mouseButton === 'x1' ? 'X1' : c.mouseButton === 'x2' ? 'X2' : 'Left';
   const coords = c.cursorMode === 'fixed' ? `, ${c.fixedX}, ${c.fixedY}` : '';
   const mods = (c.modifiers.ctrl ? '^' : '') + (c.modifiers.shift ? '+' : '') + (c.modifiers.alt ? '!' : '') + (c.modifiers.win ? '#' : '');
@@ -2885,28 +2895,45 @@ export function generateAhkScript(c: SpammerConfig): string {
       : c.keyMode === 'text'
         ? `SendText("${escAhk(c.textPayload)}")${c.pressEnterAfterText ? '\n    Send("{Enter}")' : ''}`
         : `Send("${mods}{${tgt}}")`;
+  const nextDelay =
+    jitter > 0
+      ? `Max(1, Round(iv * (1 + (Random(-${jitter}, ${jitter}) / 100))))`
+      : `iv > 0 ? iv : 1`;
 
   return `#Requires AutoHotkey v2.0
 #SingleInstance Force
 CoordMode "Mouse", "Screen"
 
-active := false, cnt := 0, iv := ${iv}, maxR := ${c.repeatMode === 'count' ? c.repeatCount : 0}
+active := false, cnt := 0, iv := ${iv}, maxR := ${c.repeatMode === 'count' ? c.repeatCount : 0}, deadlineMs := 0
 ${hot}:: {
-    global active, cnt, iv
+    global active, cnt, iv, deadlineMs
     active := !active
     if active {
         cnt := 0
-        SetTimer(Tick, iv > 0 ? iv : 1)
-    } else SetTimer(Tick, 0)
+        deadlineMs := ${stopMins > 0 ? `A_TickCount + ${stopMins * 60_000}` : '0'}
+        ${afkOn ? `SetTimer(AntiAfk, ${afkMs})` : '; Anti-AFK disabled'}
+        SetTimer(Tick, -${iv > 0 ? iv : 1})
+    } else {
+        SetTimer(Tick, 0)
+        ${afkOn ? 'SetTimer(AntiAfk, 0)' : ''}
+    }
 }
 ${kill}:: {
     global active
-    active := false, SetTimer(Tick, 0)
+    active := false
+    SetTimer(Tick, 0)
+    ${afkOn ? 'SetTimer(AntiAfk, 0)' : ''}
 }
 Tick() {
-    global active, cnt, maxR
+    global active, cnt, iv, maxR, deadlineMs
     if !active {
         SetTimer(Tick, 0)
+        return
+    }
+    if (deadlineMs > 0 && A_TickCount >= deadlineMs) {
+        active := false
+        SetTimer(Tick, 0)
+        ${afkOn ? 'SetTimer(AntiAfk, 0)' : ''}
         return
     }
     ${action}
@@ -2914,9 +2941,12 @@ Tick() {
     if (maxR > 0 && cnt >= maxR) {
         active := false
         SetTimer(Tick, 0)
+        ${afkOn ? 'SetTimer(AntiAfk, 0)' : ''}
+        return
     }
+    SetTimer(Tick, -(${nextDelay}))
 }
-`;
+${afkOn ? `\nAntiAfk() {\n    global active\n    if !active\n        return\n${afkBody}\n}\n` : ''}`;
 }
 
 export function triggerFileDownload(filename: string, content: string, mime = 'text/plain;charset=utf-8'): void {

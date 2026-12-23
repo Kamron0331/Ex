@@ -184,6 +184,13 @@ mod native {
         ) -> i32;
         fn GetWindowLongPtrW(hwnd: isize, n_index: i32) -> isize;
         fn SetWindowLongPtrW(hwnd: isize, n_index: i32, dw_new_long: isize) -> isize;
+        fn SetWindowRgn(hwnd: isize, h_rgn: isize, b_redraw: i32) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
+        fn DeleteObject(ho: isize) -> i32;
     }
 
     const RDW_INVALIDATE: u32 = 0x0001;
@@ -249,6 +256,7 @@ mod native {
 
     // Lock-free coordinates read directly inside the Win32 drag loop (zero mutex contention)
     static DOCK_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static DOCK_VISIBLE: AtomicBool = AtomicBool::new(true);
     static DOCK_HWND: AtomicIsize = AtomicIsize::new(0);
     static DOCK_PARENT_HWND: AtomicIsize = AtomicIsize::new(0);
     static DOCK_OFF_X: AtomicI32 = AtomicI32::new(0);
@@ -651,7 +659,10 @@ mod native {
         orig_client_w: i32,
         orig_client_h: i32,
         docked: bool,
+        dock_visible: bool,
         rect: (i32, i32, i32, i32),
+        clip_rect: Option<(i32, i32, i32, i32)>,
+        last_applied_clip: Option<(i32, i32, i32, i32)>,
         pre_existing_guis: HashSet<isize>,
         script_name: String,
         message: String,
@@ -670,7 +681,10 @@ mod native {
                 orig_client_w: 0,
                 orig_client_h: 0,
                 docked: true,
+                dock_visible: true,
                 rect: (24, 100, 640, 320),
+                clip_rect: None,
+                last_applied_clip: None,
                 pre_existing_guis: HashSet::new(),
                 script_name: String::new(),
                 message: String::new(),
@@ -932,16 +946,55 @@ mod native {
         (0, 0)
     }
 
-    fn sync_dock_atomics(hwnd: isize, parent_hwnd: isize, docked: bool, rect: (i32, i32, i32, i32)) {
+    fn apply_clip_region(hwnd: isize, clip: Option<(i32, i32, i32, i32)>) {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            if IsWindow(hwnd) == 0 {
+                return;
+            }
+            match clip {
+                Some((l, t, r, b)) if r > l && b > t => {
+                    let hrgn = CreateRectRgn(l, t, r, b);
+                    if hrgn != 0 {
+                        // SetWindowRgn takes ownership of hrgn on success
+                        if SetWindowRgn(hwnd, hrgn, 1) == 0 {
+                            DeleteObject(hrgn);
+                        }
+                    }
+                }
+                Some(_) => {
+                    // Completely clipped out of view — hide overlay cleanly without resetting style
+                    ShowWindow(hwnd, SW_HIDE);
+                }
+                None => {
+                    SetWindowRgn(hwnd, 0, 1);
+                }
+            }
+        }
+    }
+
+    fn sync_dock_atomics(
+        hwnd: isize,
+        parent_hwnd: isize,
+        docked: bool,
+        dock_visible: bool,
+        rect: (i32, i32, i32, i32),
+    ) {
         DOCK_OFF_X.store(rect.0, Ordering::Relaxed);
         DOCK_OFF_Y.store(rect.1, Ordering::Relaxed);
         DOCK_PARENT_HWND.store(parent_hwnd, Ordering::Relaxed);
         DOCK_HWND.store(hwnd, Ordering::Relaxed);
-        DOCK_ACTIVE.store(docked && hwnd != 0 && parent_hwnd != 0, Ordering::Release);
+        DOCK_VISIBLE.store(dock_visible, Ordering::Release);
+        DOCK_ACTIVE.store(
+            docked && dock_visible && hwnd != 0 && parent_hwnd != 0,
+            Ordering::Release,
+        );
     }
 
     fn fast_move_overlay(parent_hwnd: isize) {
-        if !DOCK_ACTIVE.load(Ordering::Acquire) {
+        if !DOCK_ACTIVE.load(Ordering::Acquire) || !DOCK_VISIBLE.load(Ordering::Acquire) {
             return;
         }
         let hwnd = DOCK_HWND.load(Ordering::Relaxed);
@@ -1030,6 +1083,8 @@ mod native {
         hwnd: isize,
         parent_hwnd: isize,
         rect: (i32, i32, i32, i32),
+        clip_rect: Option<(i32, i32, i32, i32)>,
+        dock_visible: bool,
         force_redraw: bool,
         sync_zorder: bool,
     ) {
@@ -1040,7 +1095,8 @@ mod native {
             if IsWindow(hwnd) == 0 || IsWindow(parent_hwnd) == 0 {
                 return;
             }
-            if IsIconic(parent_hwnd) != 0 {
+            let clipped_empty = matches!(clip_rect, Some((l, t, r, b)) if r <= l || b <= t);
+            if !dock_visible || clipped_empty || IsIconic(parent_hwnd) != 0 {
                 ShowWindow(hwnd, SW_HIDE);
                 return;
             }
@@ -1106,45 +1162,61 @@ mod native {
         }
     }
 
-    fn dock_hwnd(hwnd: isize, parent_hwnd: isize, rect: (i32, i32, i32, i32)) -> (isize, isize) {
+    fn dock_hwnd(
+        hwnd: isize,
+        parent_hwnd: isize,
+        rect: (i32, i32, i32, i32),
+        clip_rect: Option<(i32, i32, i32, i32)>,
+        dock_visible: bool,
+    ) -> (isize, isize) {
         ensure_dock_subclass(parent_hwnd);
         unsafe {
             let orig_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
             let orig_exstyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let popup_style = (orig_style
+            let clipped_empty = matches!(clip_rect, Some((l, t, r, b)) if r <= l || b <= t);
+            let show_now = dock_visible && !clipped_empty;
+            let base_style = (orig_style
                 & !(WS_CAPTION
                     | WS_THICKFRAME
                     | WS_SYSMENU
                     | WS_MINIMIZEBOX
                     | WS_MAXIMIZEBOX
-                    | WS_CHILD))
+                    | WS_CHILD
+                    | WS_VISIBLE))
                 | WS_POPUP
-                | WS_VISIBLE
                 | WS_CLIPSIBLINGS;
+            let popup_style = if show_now {
+                base_style | WS_VISIBLE
+            } else {
+                base_style
+            };
             let exstyle = orig_exstyle & !WS_EX_TOPMOST;
             SetWindowLongPtrW(hwnd, GWL_STYLE, popup_style);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exstyle);
             // Set owner (NOT SetParent) so the real AHK GUI always renders ABOVE WebView2
             // while still minimizing/restoring and layering tightly with ExpieTask.
             SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, parent_hwnd);
-            SetWindowPos(
-                hwnd,
-                HWND_TOP,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
-            );
-            sync_dock_atomics(hwnd, parent_hwnd, true, rect);
-            position_owned_overlay(hwnd, parent_hwnd, rect, true, true);
+            let mut swp_flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+            if show_now {
+                swp_flags |= SWP_SHOWWINDOW;
+            }
+            SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, swp_flags);
+            sync_dock_atomics(hwnd, parent_hwnd, true, dock_visible, rect);
+            apply_clip_region(hwnd, clip_rect);
+            if show_now {
+                position_owned_overlay(hwnd, parent_hwnd, rect, clip_rect, true, true, true);
+            } else {
+                ShowWindow(hwnd, SW_HIDE);
+            }
             (orig_style, orig_exstyle)
         }
     }
 
     fn undock_hwnd(hwnd: isize, orig_style: isize, orig_exstyle: isize) {
-        sync_dock_atomics(0, 0, false, (0, 0, 0, 0));
+        sync_dock_atomics(0, 0, false, false, (0, 0, 0, 0));
         unsafe {
+            // Clear any viewport clip region so the standalone window renders fully unclipped
+            SetWindowRgn(hwnd, 0, 1);
             SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
             if orig_style != 0 {
                 SetWindowLongPtrW(hwnd, GWL_STYLE, orig_style);
@@ -1165,17 +1237,18 @@ mod native {
     pub fn sync_dock_position(parent_hwnd: isize) {
         // Fast path during dragging — avoids mutex lock completely
         if DOCK_ACTIVE.load(Ordering::Acquire)
+            && DOCK_VISIBLE.load(Ordering::Acquire)
             && DOCK_PARENT_HWND.load(Ordering::Relaxed) == parent_hwnd
         {
             fast_move_overlay(parent_hwnd);
             return;
         }
-        let (hwnd, docked, rect) = {
+        let (hwnd, docked, dock_visible, rect, clip_rect) = {
             let st = ahk_state().lock().unwrap();
-            (st.hwnd, st.docked, st.rect)
+            (st.hwnd, st.docked, st.dock_visible, st.rect, st.clip_rect)
         };
         if docked && hwnd != 0 && parent_hwnd != 0 {
-            position_owned_overlay(hwnd, parent_hwnd, rect, false, false);
+            position_owned_overlay(hwnd, parent_hwnd, rect, clip_rect, dock_visible, false, false);
         }
     }
 
@@ -1412,7 +1485,7 @@ mod native {
     }
 
     fn stop_locked(st: &mut AhkState) {
-        sync_dock_atomics(0, 0, false, (0, 0, 0, 0));
+        sync_dock_atomics(0, 0, false, false, (0, 0, 0, 0));
         if st.hwnd != 0 && unsafe { IsWindow(st.hwnd) } != 0 {
             undock_hwnd(st.hwnd, st.orig_style, st.orig_exstyle);
         }
@@ -1428,6 +1501,8 @@ mod native {
         st.orig_exstyle = 0;
         st.orig_client_w = 0;
         st.orig_client_h = 0;
+        st.clip_rect = None;
+        st.last_applied_clip = None;
         st.pre_existing_guis.clear();
         st.script_name.clear();
         st.message.clear();
@@ -1544,7 +1619,10 @@ mod native {
         st.child = Some(child);
         st.parent_hwnd = parent_hwnd;
         st.docked = true;
+        st.dock_visible = true;
         st.rect = (x, y, width.max(120), height.max(90));
+        st.clip_rect = None;
+        st.last_applied_clip = None;
         st.pre_existing_guis = pre_guis;
         st.script_name = target_script
             .file_name()
@@ -1569,7 +1647,7 @@ mod native {
                     st.rect
                 };
                 st.rect = dock_rect;
-                let (os, oe) = dock_hwnd(found, parent_hwnd, dock_rect);
+                let (os, oe) = dock_hwnd(found, parent_hwnd, dock_rect, st.clip_rect, st.dock_visible);
                 st.orig_style = os;
                 st.orig_exstyle = oe;
                 st.message = "Docked live inside monitor".into();
@@ -1592,15 +1670,62 @@ mod native {
         }
     }
 
-    pub fn move_ahk_dock(x: i32, y: i32, width: i32, height: i32) {
-        let (hwnd, parent_hwnd, docked, rect) = {
+    pub fn move_ahk_dock(
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        clip_rect: Option<(i32, i32, i32, i32)>,
+        visible: Option<bool>,
+    ) {
+        let (hwnd, parent_hwnd, docked, dock_visible, rect, next_clip, clip_changed) = {
             let mut st = ahk_state().lock().unwrap();
             st.rect = (x, y, width.max(120), height.max(90));
-            (st.hwnd, st.parent_hwnd, st.docked, st.rect)
+            if let Some(vis) = visible {
+                st.dock_visible = vis;
+            }
+            st.clip_rect = clip_rect;
+            let changed = st.last_applied_clip != clip_rect;
+            if changed {
+                st.last_applied_clip = clip_rect;
+            }
+            (
+                st.hwnd,
+                st.parent_hwnd,
+                st.docked,
+                st.dock_visible,
+                st.rect,
+                st.clip_rect,
+                changed,
+            )
         };
-        sync_dock_atomics(hwnd, parent_hwnd, docked, rect);
+        let clipped_empty = matches!(next_clip, Some((l, t, r, b)) if r <= l || b <= t);
+        let eff_visible = dock_visible && !clipped_empty;
+        sync_dock_atomics(hwnd, parent_hwnd, docked, eff_visible, rect);
         if docked && hwnd != 0 && parent_hwnd != 0 {
-            position_owned_overlay(hwnd, parent_hwnd, rect, false, false);
+            if clip_changed && !clipped_empty {
+                apply_clip_region(hwnd, next_clip);
+            }
+            position_owned_overlay(hwnd, parent_hwnd, rect, next_clip, dock_visible, false, false);
+        }
+    }
+
+    pub fn set_ahk_dock_visible(visible: bool) {
+        let (hwnd, parent_hwnd, docked, rect, clip_rect) = {
+            let mut st = ahk_state().lock().unwrap();
+            st.dock_visible = visible;
+            (st.hwnd, st.parent_hwnd, st.docked, st.rect, st.clip_rect)
+        };
+        let clipped_empty = matches!(clip_rect, Some((l, t, r, b)) if r <= l || b <= t);
+        let eff_visible = visible && !clipped_empty;
+        sync_dock_atomics(hwnd, parent_hwnd, docked, eff_visible, rect);
+        if docked && hwnd != 0 && unsafe { IsWindow(hwnd) } != 0 {
+            if !eff_visible {
+                unsafe { ShowWindow(hwnd, SW_HIDE) };
+            } else if parent_hwnd != 0 {
+                apply_clip_region(hwnd, clip_rect);
+                position_owned_overlay(hwnd, parent_hwnd, rect, clip_rect, true, false, true);
+            }
         }
     }
 
@@ -1625,13 +1750,15 @@ mod native {
                 st.orig_client_w = cw;
                 st.orig_client_h = ch;
             }
-            let (os, oe) = dock_hwnd(st.hwnd, parent_hwnd, st.rect);
+            let (os, oe) = dock_hwnd(st.hwnd, parent_hwnd, st.rect, st.clip_rect, st.dock_visible);
             if st.orig_style == 0 {
                 st.orig_style = os;
                 st.orig_exstyle = oe;
             }
             st.message = "Docked live inside monitor".into();
         } else {
+            st.clip_rect = None;
+            st.last_applied_clip = None;
             undock_hwnd(st.hwnd, st.orig_style, st.orig_exstyle);
             st.message = "Popped out".into();
         }
@@ -1691,7 +1818,8 @@ mod native {
                         st.rect
                     };
                     st.rect = dock_rect;
-                    let (os, oe) = dock_hwnd(late_hwnd, parent_hwnd, dock_rect);
+                    let (os, oe) =
+                        dock_hwnd(late_hwnd, parent_hwnd, dock_rect, st.clip_rect, st.dock_visible);
                     st.orig_style = os;
                     st.orig_exstyle = oe;
                     st.message = "Docked live inside monitor".into();
@@ -1754,13 +1882,22 @@ mod native {
                         st.rect
                     };
                     st.rect = dock_rect;
-                    let (os, oe) = dock_hwnd(cand_hwnd, parent_hwnd, dock_rect);
+                    let (os, oe) =
+                        dock_hwnd(cand_hwnd, parent_hwnd, dock_rect, st.clip_rect, st.dock_visible);
                     st.orig_style = os;
                     st.orig_exstyle = oe;
                     st.message = "Docked live inside monitor".into();
                 }
             } else if st.docked && hwnd_still_alive {
-                position_owned_overlay(st.hwnd, parent_hwnd, st.rect, false, false);
+                position_owned_overlay(
+                    st.hwnd,
+                    parent_hwnd,
+                    st.rect,
+                    st.clip_rect,
+                    st.dock_visible,
+                    false,
+                    false,
+                );
             }
         }
 
@@ -1828,7 +1965,16 @@ mod native {
             window_hung: false,
         }
     }
-    pub fn move_ahk_dock(_x: i32, _y: i32, _width: i32, _height: i32) {}
+    pub fn move_ahk_dock(
+        _x: i32,
+        _y: i32,
+        _width: i32,
+        _height: i32,
+        _clip_rect: Option<(i32, i32, i32, i32)>,
+        _visible: Option<bool>,
+    ) {
+    }
+    pub fn set_ahk_dock_visible(_visible: bool) {}
     pub fn set_ahk_docked(
         _parent_hwnd: isize,
         _docked: bool,
@@ -1939,8 +2085,27 @@ fn launch_ahk(
 }
 
 #[tauri::command]
-fn move_ahk_dock(x: i32, y: i32, width: i32, height: i32) {
-    native::move_ahk_dock(x, y, width, height);
+fn move_ahk_dock(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    clip_left: Option<i32>,
+    clip_top: Option<i32>,
+    clip_right: Option<i32>,
+    clip_bottom: Option<i32>,
+    visible: Option<bool>,
+) {
+    let clip_rect = match (clip_left, clip_top, clip_right, clip_bottom) {
+        (Some(l), Some(t), Some(r), Some(b)) => Some((l, t, r, b)),
+        _ => None,
+    };
+    native::move_ahk_dock(x, y, width, height, clip_rect, visible);
+}
+
+#[tauri::command]
+fn set_ahk_dock_visible(visible: bool) {
+    native::set_ahk_dock_visible(visible);
 }
 
 #[tauri::command]
@@ -1996,6 +2161,7 @@ fn main() {
             poll_engine,
             launch_ahk,
             move_ahk_dock,
+            set_ahk_dock_visible,
             set_ahk_docked,
             poll_ahk,
             stop_ahk

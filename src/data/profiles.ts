@@ -1,5 +1,6 @@
 import {
   AnimatedEffectMode,
+  AntiAfkKey,
   BgGradientMode,
   BgPatternMode,
   BorderStyle,
@@ -14,6 +15,8 @@ import {
   ExtendedFontWeight,
   GlowStyle,
   KeySectionId,
+  MacroStep,
+  MacroStepKind,
   MotionSpeed,
   NavStyle,
   PressDepth,
@@ -313,7 +316,32 @@ function sanitizeWatchdog(raw: unknown): WatchdogConfig {
         ? w.alertOnManual
         : DEFAULT_WATCHDOG_CONFIG.alertOnManual,
     heartbeatMins,
+    soundAlert: typeof w.soundAlert === 'boolean' ? w.soundAlert : DEFAULT_WATCHDOG_CONFIG.soundAlert,
   };
+}
+
+function sanitizeMacroSteps(raw: unknown): MacroStep[] {
+  if (!Array.isArray(raw)) return [];
+  const validKinds: MacroStepKind[] = ['click', 'key', 'text', 'wait'];
+  const out: MacroStep[] = [];
+  for (let i = 0; i < raw.length && out.length < 64; i++) {
+    const item = raw[i] as Partial<MacroStep> | null;
+    if (!item || typeof item !== 'object') continue;
+    const kind: MacroStepKind = validKinds.includes(item.kind as MacroStepKind)
+      ? (item.kind as MacroStepKind)
+      : 'key';
+    out.push({
+      id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 40) : `ms-${i}-${Date.now().toString(36)}`,
+      kind,
+      value: typeof item.value === 'string' ? item.value.slice(0, 120) : kind === 'click' ? 'left' : kind === 'key' ? 'Space' : '',
+      detail: typeof item.detail === 'string' ? item.detail.slice(0, 60) : undefined,
+      delayMs:
+        typeof item.delayMs === 'number' && Number.isFinite(item.delayMs)
+          ? Math.max(10, Math.min(600_000, Math.round(item.delayMs)))
+          : 250,
+    });
+  }
+  return out;
 }
 
 function sanitizeConfig(raw: unknown): SpammerConfig {
@@ -328,6 +356,24 @@ function sanitizeConfig(raw: unknown): SpammerConfig {
       ? Math.max(0, Math.min(16, Math.round(p.bgBlurPx)))
       : DEFAULT_CONFIG.bgBlurPx;
   const fontWeight = p.fontWeight === '500' || p.fontWeight === '700' ? p.fontWeight : '400';
+  const jitterPct =
+    typeof p.jitterPct === 'number' && Number.isFinite(p.jitterPct)
+      ? Math.max(0, Math.min(50, Math.round(p.jitterPct)))
+      : 0;
+  const antiAfkIntervalMins =
+    typeof p.antiAfkIntervalMins === 'number' && Number.isFinite(p.antiAfkIntervalMins)
+      ? Math.max(1, Math.min(180, Math.round(p.antiAfkIntervalMins)))
+      : 12;
+  const antiAfkKey: AntiAfkKey =
+    p.antiAfkKey === 'w-tap' || p.antiAfkKey === 'jump-combo' ? p.antiAfkKey : 'space';
+  const stopAfterMins =
+    typeof p.stopAfterMins === 'number' && Number.isFinite(p.stopAfterMins)
+      ? Math.max(0, Math.min(1440, Math.round(p.stopAfterMins)))
+      : 0;
+  const macroLoops =
+    typeof p.macroLoops === 'number' && Number.isFinite(p.macroLoops)
+      ? Math.max(0, Math.min(9999, Math.round(p.macroLoops)))
+      : 0;
   return {
     ...DEFAULT_CONFIG,
     ...p,
@@ -338,6 +384,13 @@ function sanitizeConfig(raw: unknown): SpammerConfig {
     bgPosition,
     bgBlurPx,
     fontWeight,
+    jitterPct,
+    antiAfkEnabled: typeof p.antiAfkEnabled === 'boolean' ? p.antiAfkEnabled : false,
+    antiAfkIntervalMins,
+    antiAfkKey,
+    stopAfterMins,
+    macroSteps: sanitizeMacroSteps(p.macroSteps),
+    macroLoops,
     modifiers: {...DEFAULT_CONFIG.modifiers, ...(p.modifiers || {})},
     watchdog: sanitizeWatchdog(p.watchdog),
     uiLayout: sanitizeLayout(p.uiLayout),
@@ -348,6 +401,7 @@ export function cloneConfig(c: SpammerConfig): SpammerConfig {
   return {
     ...c,
     modifiers: {...c.modifiers},
+    macroSteps: (c.macroSteps || []).map((s) => ({...s})),
     watchdog: {...DEFAULT_WATCHDOG_CONFIG, ...(c.watchdog || {})},
     uiLayout: {
       ...c.uiLayout,

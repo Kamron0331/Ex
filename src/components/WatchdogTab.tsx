@@ -1,6 +1,7 @@
-import {Eye, EyeOff, RotateCw, Send, Trash2} from 'lucide-react';
+import {Eye, EyeOff, RotateCw, Send, Trash2, Volume2} from 'lucide-react';
 import {useMemo, useState} from 'react';
 import {WatchdogConfig} from '../types/spammer';
+import {playChime} from '../utils/chime';
 import {formatSessionDuration, validateDiscordWebhookUrl} from '../utils/discordWebhook';
 
 export type WatchdogLogLevel = 'info' | 'warn' | 'error' | 'ok';
@@ -423,6 +424,26 @@ export function WatchdogTab({
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div className="ex-divider-t flex flex-wrap items-center justify-between gap-2 pt-3">
+              <label className="flex cursor-pointer items-center gap-2 text-[12px]" style={{color: 'var(--ex-text)'}}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(watchdog.soundAlert)}
+                  onChange={(e) => onChange({soundAlert: e.target.checked})}
+                  className="ex-check"
+                />
+                <span>Play chime on crash, cap, or timer stop</span>
+              </label>
+              <button
+                type="button"
+                onClick={() => playChime('warn')}
+                className="ex-btn-ghost flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium whitespace-nowrap"
+              >
+                <Volume2 className="h-3 w-3" aria-hidden="true" />
+                Test chime
+              </button>
             </div>
           </div>
         </section>
